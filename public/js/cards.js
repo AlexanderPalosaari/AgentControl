@@ -111,8 +111,11 @@ function renderGraph() {
 /** What kind of card it is in words, or '' for an ordinary task. A UI comparison is a research card with old versions. */
 function kindLabel(c) {
   if (c.kind !== 'research') return '';
-  return c.compareWith && Object.keys(c.compareWith).length ? 'UI-vertailu' : 'Selvitys';
+  if (!(c.compareWith && Object.keys(c.compareWith).length)) return 'Selvitys';
+  const only = c.comparePlatforms?.length === 1 ? c.comparePlatforms[0] : null;
+  return only ? `UI-vertailu (${only === 'web' ? 'web' : 'Android'})` : 'UI-vertailu';
 }
+const isCompareCard = (c) => c.kind === 'research' && Boolean(c.compareWith && Object.keys(c.compareWith).length);
 
 function renderCard(c) {
   const sel = el('select', { title: 'Siirrä' });
@@ -126,7 +129,7 @@ function renderCard(c) {
     el('span', { className: `p-${c.priority}`, textContent: PRIO[c.priority] }));
   if (c.repos.length) meta_.append(el('span', { textContent: c.repos.join(', ') }));
   if (c.kind === 'research') {
-    const compare = kindLabel(c) === 'UI-vertailu';
+    const compare = isCompareCard(c);
     meta_.prepend(el('span', { className: 'kind-research', textContent: kindLabel(c), title: compare ? 'UI-vertailu: agentti ajaa vanhan ja uuden version rinnakkain ja listaa erot, ei muuta koodia' : 'Selvityskortti: agentti tutkii ja raportoi, ei muuta koodia' }));
   }
   for (const d of cardDeps(c)) meta_.append(el('span', { textContent: dependencyText(d) }));

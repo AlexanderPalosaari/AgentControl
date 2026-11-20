@@ -637,13 +637,15 @@ function renderRefine(r, c) {
 
   if (r.state === 'running') {
     parts.push(el('section', {}, el('h3', { textContent: 'Tarkennus' }), el('div', { className: 'muted', textContent: `Käynnissä, vuoro ${r.turn}…` })));
-  } else if (r.turn === 0 && canRefine && c.kind === 'research' && kindLabel(c) === 'UI-vertailu') {
+  } else if (r.turn === 0 && canRefine && isCompareCard(c)) {
     // A comparison changes nothing either: its agent starts from the brief and the old versions.
     const b = el('button', { className: 'primary', textContent: 'Aloita vertailu' });
     b.addEventListener('click', () => act('research/start'));
     const olds = Object.entries(c.compareWith).map(([repo, ref]) => `${repo} @ ${ref}`).join(', ');
-    parts.push(el('section', {}, el('h3', { textContent: 'UI-vertailu' }),
-      el('div', { className: 'muted', textContent: `Agentti ajaa vanhan version (${olds}) ja uuden version (${c.baseBranch ?? 'kohdehaara'}) rinnakkain selaimessa ja Android-emulaattoreilla, vertaa näkymät ja toiminnan ja kirjoittaa erolistan. Kerro kuvauksessa tarvittaessa, mitä näkymiä, rooleja tai polkuja vertaillaan. Vertailuja ajetaan yksi kerrallaan.` }), b));
+    const where = { web: 'selaimessa', android: 'Android-emulaattoreilla' };
+    const on = (c.comparePlatforms ?? ['web', 'android']).map((p) => where[p]).join(' ja ');
+    parts.push(el('section', {}, el('h3', { textContent: kindLabel(c) }),
+      el('div', { className: 'muted', textContent: `Agentti ajaa vanhan version (${olds}) ja uuden version (${c.baseBranch ?? 'kohdehaara'}) rinnakkain ${on}, vertaa näkymät ja toiminnan ja kirjoittaa erolistan. Kerro kuvauksessa tarvittaessa, mitä näkymiä, rooleja tai polkuja vertaillaan. Android-vertailuja ajetaan yksi kerrallaan, web-vertailu voi edetä niiden rinnalla.` }), b));
   } else if (r.turn === 0 && canRefine && c.kind === 'research') {
     // A research card changes nothing, so it needs no plan: its agent starts from the brief.
     const b = el('button', { className: 'primary', textContent: 'Aloita selvitys' });

@@ -657,6 +657,42 @@ describe('UI comparison cards', () => {
     assert.equal(getRun(b.id).oldWorktrees[0].sha, oldSha, 'a commit works as the old version too');
   });
 
+  test('a web-only comparison runs beside an Android one and keeps away from the emulators', async () => {
+    const android = await newCard({ title: 'Mobiili', kind: 'research', compareWith: { demo: 'ui-old' }, comparePlatforms: ['android'] });
+    const android2 = await newCard({ title: 'Mobiili 2', kind: 'research', compareWith: { demo: 'ui-old' } }); // both platforms: needs the emulators too
+    const web = await newCard({ title: 'Web', kind: 'research', compareWith: { demo: 'ui-old' }, comparePlatforms: ['web'] });
+    for (const c of [android, android2, web]) await call('POST', `/api/cards/${c.id}/research/start`, {});
+    await runner.tick();
+    assert.equal((await getCard(android.id)).status, 'running');
+    assert.equal((await getCard(android2.id)).status, 'ready', 'a second Android comparison waits for the emulators');
+    assert.equal((await getCard(web.id)).status, 'running', 'the web comparison does not wait');
+
+    const webPrompt = readFileSync(cardFile(web.id, 'prompt.md'), 'utf8');
+    assert.match(webPrompt, /compares the WEB app only/);
+    assert.doesNotMatch(webPrompt, /AC_vertailu_vanha/, 'no emulator instructions');
+    const real = (p) => { try { return realpathSync.native(p); } catch { return null; } }; // earlier tests' worktrees are gone
+    const webCwd = real(getRun(web.id).worktrees[0].path);
+    const webStart = calls().find((c) => c.args[0] === '--bg' && c.args[1] !== '--resume' && real(c.cwd) === webCwd);
+    const allowed = webStart.args.slice(webStart.args.indexOf('--allowedTools') + 1, webStart.args.indexOf('--disallowedTools'));
+    assert.ok(allowed.includes('mcp__chrome-devtools') && !allowed.includes('mcp__mobile') && !allowed.includes('Bash(adb:*)'));
+    assert.ok(webStart.args.includes('mcp__mobile') && webStart.args.includes('Bash(emulator:*)'), 'the emulator tools are refused');
+    assert.match(readFileSync(cardFile(android.id, 'prompt.md'), 'utf8'), /compares the ANDROID app only[\s\S]*AC_vertailu_vanha/);
+
+    // A running comparison can be narrowed to web only: stop it, change what it covers, and wake it with a message.
+    // It keeps its session, and the emulators are free for the next Android comparison.
+    runner.setLimits({ dayLimit: 3 });
+    try {
+      assert.equal((await call('POST', `/api/cards/${android.id}/run/stop`, {})).status, 202);
+      assert.equal((await call('PATCH', `/api/cards/${android.id}`, { comparePlatforms: ['web'] })).status, 200);
+      assert.equal((await call('POST', `/api/cards/${android.id}/run/answer`, { message: 'Vertaa nyt vain web.' })).status, 202);
+      assert.equal((await getCard(android.id)).status, 'running');
+      await runner.tick();
+      assert.equal((await getCard(android2.id)).status, 'running', 'the next Android comparison gets the emulators');
+    } finally {
+      runner.setLimits({ dayLimit: 2 });
+    }
+  });
+
   test('an old version that does not exist stops the start with a clear error', async () => {
     const card = await newCard({ title: 'V?', kind: 'research', compareWith: { demo: 'no-such-tag' } });
     await call('POST', `/api/cards/${card.id}/research/start`, {});

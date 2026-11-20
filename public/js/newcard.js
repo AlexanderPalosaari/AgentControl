@@ -83,6 +83,8 @@ document.getElementById('form').addEventListener('submit', async (ev) => {
     const kind = chosenKind();
     const compareWith = kind === 'compare' ? document.getElementById('f-compare').value.trim() : '';
     if (kind === 'compare' && !compareWith) throw new Error('Anna vähintään yksi vanha versio, esim. Peltec=67814f6');
+    const platforms = ['web', 'android'].filter((p) => document.getElementById(`f-cmp-${p}`).checked);
+    if (kind === 'compare' && !platforms.length) throw new Error('Valitse ainakin web tai Android');
     const card = await api('/api/cards', { method: 'POST', body: {
       title: document.getElementById('f-title').value,
       brief: document.getElementById('f-brief').value,
@@ -90,7 +92,7 @@ document.getElementById('form').addEventListener('submit', async (ev) => {
       baseBranch: document.getElementById('f-base').value.trim() || null,
       priority: document.getElementById('f-priority').value,
       kind: kind === 'compare' ? 'research' : kind,
-      ...(compareWith ? { compareWith } : {}),
+      ...(compareWith ? { compareWith, comparePlatforms: platforms } : {}),
       deps: newDeps?.get() ?? [],
     } });
     const images = draftImages;
