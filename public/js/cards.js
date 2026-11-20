@@ -88,7 +88,7 @@ function renderGraph() {
     for (const c of group) {
       const { x, y } = pos(c);
       const ph = phaseInfo.cards[c.id];
-      const label = `${c.kind === 'research' ? 'Selvitys · ' : ''}${ph?.label ?? LABELS[c.status]}`;
+      const label = `${kindLabel(c) ? `${kindLabel(c)} · ` : ''}${ph?.label ?? LABELS[c.status]}`;
       const g = add(svg, 'g', { class: `g-node s-${c.status} ${ph ? `tone-${ph.tone}` : ''}`, transform: `translate(${x} ${y})`, tabindex: 0 });
       add(g, 'title', {}, `${c.title}\n${label}${ph?.reason ? `: ${ph.reason}` : ''}`);
       add(g, 'rect', { width: W, height: H, rx: 8 });
@@ -108,6 +108,12 @@ function renderGraph() {
     ...(alone > 0 && parts.length ? [el('div', { className: 'muted', textContent: `${alone} korttia ilman riippuvuuksia ei näy kaaviossa.` })] : []));
 }
 
+/** What kind of card it is in words, or '' for an ordinary task. A UI comparison is a research card with old versions. */
+function kindLabel(c) {
+  if (c.kind !== 'research') return '';
+  return c.compareWith && Object.keys(c.compareWith).length ? 'UI-vertailu' : 'Selvitys';
+}
+
 function renderCard(c) {
   const sel = el('select', { title: 'Siirrä' });
   for (const s of [c.status, ...(meta.moves[c.status] ?? [])]) sel.append(el('option', { value: s, textContent: s === c.status ? LABELS[s] : `→ ${LABELS[s]}`, selected: s === c.status }));
@@ -119,7 +125,10 @@ function renderCard(c) {
   const meta_ = el('div', { className: 'meta' },
     el('span', { className: `p-${c.priority}`, textContent: PRIO[c.priority] }));
   if (c.repos.length) meta_.append(el('span', { textContent: c.repos.join(', ') }));
-  if (c.kind === 'research') meta_.prepend(el('span', { className: 'kind-research', textContent: 'Selvitys', title: 'Selvityskortti: agentti tutkii ja raportoi, ei muuta koodia' }));
+  if (c.kind === 'research') {
+    const compare = kindLabel(c) === 'UI-vertailu';
+    meta_.prepend(el('span', { className: 'kind-research', textContent: kindLabel(c), title: compare ? 'UI-vertailu: agentti ajaa vanhan ja uuden version rinnakkain ja listaa erot, ei muuta koodia' : 'Selvityskortti: agentti tutkii ja raportoi, ei muuta koodia' }));
+  }
   for (const d of cardDeps(c)) meta_.append(el('span', { textContent: dependencyText(d) }));
   const title = el('div', { className: 'title', textContent: c.title });
   title.addEventListener('click', () => openDetail(c.id));
