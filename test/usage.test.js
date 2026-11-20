@@ -100,6 +100,19 @@ describe('card cache', () => {
     assert.equal((await store.get(card.id)).title, 'Two');
     assert.equal((await store.list())[0].title, 'Two');
   });
+
+  test('a quick write that keeps the file size is never read back stale', async () => {
+    // inbox -> ready keeps the size, and Windows may give both writes the same modification time.
+    const store = createCardStore(join(dir, 'cache-quick'));
+    for (let i = 0; i < 50; i++) {
+      const card = await store.create({ title: `C${i}` });
+      await store.get(card.id);
+      await store.update(card.id, { status: 'ready' });
+      assert.equal((await store.get(card.id)).status, 'ready');
+      await store.update(card.id, { status: 'inbox' });
+      assert.equal((await store.get(card.id)).status, 'inbox');
+    }
+  });
 });
 
 describe('one-time sign-in', () => {
