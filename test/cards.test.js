@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { createApp } from '../server.js';
-import { NotFoundError, ValidationError, createCardStore, dependsOn, isCompare, parseCompareWith, unmetDependencies, unmetDependency } from '../lib/cards.js';
+import { NotFoundError, ValidationError, comparePlatforms, createCardStore, dependsOn, isCompare, parseCompareWith, parsePlatforms, unmetDependencies, unmetDependency } from '../lib/cards.js';
 
 let dir;
 before(async () => { dir = await mkdtemp(join(tmpdir(), 'agentcontrol-')); });
@@ -125,6 +125,28 @@ describe('card store', () => {
     await store.update(c.id, { status: 'running' });
     await assert.rejects(store.update(c.id, { compareWith: { web: 'v3' } }), /cannot change/);
     assert.deepEqual((await store.update(c.id, { compareWith: { web: 'v2' } })).compareWith, { web: 'v2' }, 'the same value is no change');
+  });
+
+  test('a UI comparison covers web, Android or both', async () => {
+    const store = createCardStore(join(dir, 'platforms'));
+    const both = await store.create({ title: 'Kaikki', kind: 'research', repos: ['web'], compareWith: { web: 'v1' } });
+    assert.equal('comparePlatforms' in both, false);
+    assert.deepEqual(comparePlatforms(both), ['web', 'android'], 'both by default');
+    assert.equal((await store.create({ title: 'Molemmat', kind: 'research', repos: ['web'], compareWith: { web: 'v1' }, comparePlatforms: ['android', 'web'] })).comparePlatforms, undefined, 'both chosen is the default');
+    const webOnly = await store.create({ title: 'Web', kind: 'research', repos: ['web'], compareWith: { web: 'v1' }, comparePlatforms: 'Web' });
+    assert.deepEqual(webOnly.comparePlatforms, ['web']);
+    assert.deepEqual(comparePlatforms(webOnly), ['web']);
+    assert.deepEqual(comparePlatforms(await store.create({ title: 'T' })), [], 'not a comparison');
+    await assert.rejects(store.create({ title: 'x', kind: 'research', repos: ['web'], compareWith: { web: 'v1' }, comparePlatforms: ['ios'] }), /not one of web, android/);
+    await assert.rejects(store.create({ title: 'x', kind: 'research', repos: ['web'], compareWith: { web: 'v1' }, comparePlatforms: [] }), /at least one/);
+    await assert.rejects(store.create({ title: 'x', kind: 'research', comparePlatforms: ['web'] }), /UI comparison cards only/);
+    assert.equal(parsePlatforms(null), null);
+
+    // Changes only while the comparison is not running (e.g. stopped: Needs input), so a running agent is not surprised.
+    await store.update(webOnly.id, { status: 'running' });
+    await assert.rejects(store.update(webOnly.id, { comparePlatforms: ['android'] }), /only while it is stopped/);
+    await store.update(both.id, { status: 'needs_input' });
+    assert.deepEqual((await store.update(both.id, { comparePlatforms: ['web'] })).comparePlatforms, ['web']);
   });
 
   test('validation', async () => {

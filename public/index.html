@@ -145,6 +145,11 @@
       <label for="f-compare">Vanhat versiot (repo=commit, haara tai tagi; pilkulla erotettuna)</label>
       <input id="f-compare" placeholder="esim. Peltec=67814f6, Peltec.WebClient=e07537b" autocomplete="off">
       <div class="muted">Uusi versio on kohdehaara. Repo, jolle ei anneta vanhaa versiota, on molemmissa sama. Repot pitää valita myös alempana.</div>
+      <div class="row" role="group" aria-label="Mitä verrataan" style="gap:14px;margin-top:6px">
+        <label style="margin:0"><input type="checkbox" id="f-cmp-web" checked> Web (selain)</label>
+        <label style="margin:0"><input type="checkbox" id="f-cmp-android" checked> Android (emulaattori)</label>
+      </div>
+      <div class="muted">Web- ja Android-vertailut kannattaa tehdä omina kortteinaan: web-vertailu voi edetä Android-vertailun rinnalla.</div>
     </div>
     <label for="f-title">Otsikko</label>
     <input id="f-title" required maxlength="200">
