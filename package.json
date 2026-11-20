@@ -18,6 +18,8 @@
   },
   "main": "desktop/main.js",
   "dependencies": {
-    "@huggingface/transformers": "^4.3.1"
+    "@huggingface/transformers": "^4.3.1",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0"
   }
 }

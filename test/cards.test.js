@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { createApp } from '../server.js';
-import { NotFoundError, ValidationError, createCardStore, dependsOn, unmetDependencies, unmetDependency } from '../lib/cards.js';
+import { NotFoundError, ValidationError, createCardStore, dependsOn, isCompare, parseCompareWith, unmetDependencies, unmetDependency } from '../lib/cards.js';
 
 let dir;
 before(async () => { dir = await mkdtemp(join(tmpdir(), 'agentcontrol-')); });
@@ -99,6 +99,32 @@ describe('card store', () => {
     await assert.rejects(store.create({ title: 'x', kind: 'essay' }), ValidationError);
     await store.update(r.id, { status: 'running' });
     await assert.rejects(store.update(r.id, { kind: 'task' }), /cannot change/);
+  });
+
+  test('a UI comparison is a research card with old versions of its repositories', async () => {
+    const store = createCardStore(join(dir, 'compare'));
+    const c = await store.create({ title: 'Vertaa', kind: 'research', repos: ['web', 'app'], compareWith: 'web=e07537b, app = features/old-ui' });
+    assert.deepEqual(c.compareWith, { web: 'e07537b', app: 'features/old-ui' }, 'the text form is read as repo=ref pairs');
+    assert.ok(isCompare(c));
+    assert.equal(isCompare(await store.create({ title: 'Selvitä', kind: 'research' })), false, 'a plain research card is no comparison');
+    assert.equal('compareWith' in await store.create({ title: 'T' }), false, 'other cards carry no empty field');
+    assert.deepEqual(parseCompareWith({ web: ' v1.2 ' }), { web: 'v1.2' });
+    assert.equal(parseCompareWith(''), null);
+
+    await assert.rejects(store.create({ title: 'x', repos: ['web'], compareWith: { web: 'abc' } }), /UI comparison cards only/, 'a task card cannot have old versions');
+    await assert.rejects(store.create({ title: 'x', kind: 'research', repos: ['web'], compareWith: { app: 'abc' } }), /not one of the card's repositories/);
+    for (const bad of ['--upload-pack=x', 'a..b', 'has space', '']) {
+      await assert.rejects(store.create({ title: 'x', kind: 'research', repos: ['web'], compareWith: { web: bad } }), ValidationError, bad);
+    }
+    await assert.rejects(store.create({ title: 'x', kind: 'research', repos: ['web'], compareWith: 'web' }), /repo=ref/);
+    await assert.rejects(store.create({ title: 'x', kind: 'research', repos: ['web'], compareWith: ['web'] }), ValidationError);
+
+    // Editable until the work starts, then fixed; removing a repository it names is refused.
+    assert.deepEqual((await store.update(c.id, { compareWith: { web: 'v2' } })).compareWith, { web: 'v2' });
+    await assert.rejects(store.update(c.id, { repos: ['app'] }), /not one of the card's repositories/);
+    await store.update(c.id, { status: 'running' });
+    await assert.rejects(store.update(c.id, { compareWith: { web: 'v3' } }), /cannot change/);
+    assert.deepEqual((await store.update(c.id, { compareWith: { web: 'v2' } })).compareWith, { web: 'v2' }, 'the same value is no change');
   });
 
   test('validation', async () => {

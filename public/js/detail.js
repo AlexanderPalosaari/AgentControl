@@ -133,6 +133,7 @@ function renderRun(d) {
   const box = document.getElementById('d-run');
   const run = d.run;
   paintDiffButton(run);
+  paintCompareButton(run);
   if (!run) return box.replaceChildren();
   if (run.kind === 'research') return renderResearchRun(box, d);
   const parts = [el('h3', { textContent: 'Toteutus' })];
@@ -272,9 +273,10 @@ function followupList(followups, card) {
 function renderResearchRun(box, d) {
   const run = d.run;
   const card = allCards.find((x) => x.id === openId);
-  const parts = [el('h3', { textContent: 'Selvitys' }), el('div', {}, el('strong', { textContent: RUN_LABEL[run.state] ?? run.state }),
+  const parts = [el('h3', { textContent: run.compare ? 'UI-vertailu' : 'Selvitys' }), el('div', {}, el('strong', { textContent: RUN_LABEL[run.state] ?? run.state }),
     el('span', { className: 'muted', textContent: run.model ? ` · ${run.model}${run.effort ? ' / ' + run.effort : ''}` : '' }))];
-  for (const w of run.worktrees) parts.push(el('div', { className: 'muted', textContent: `${w.repo}: luetaan haaraa ${targetOf(w)} (${w.path})` }));
+  for (const w of run.worktrees) parts.push(el('div', { className: 'muted', textContent: run.compare ? `${w.repo}: uusi versio, haara ${targetOf(w)} (${w.path})` : `${w.repo}: luetaan haaraa ${targetOf(w)} (${w.path})` }));
+  for (const w of run.oldWorktrees ?? []) parts.push(el('div', { className: 'muted', textContent: `${w.repo}: vanha versio ${w.ref}${w.sha && !w.sha.startsWith(w.ref) ? ` (${w.sha.slice(0, 7)})` : ''} (${w.path})` }));
   if (run.agentId) parts.push(el('div', { className: 'muted', textContent: `agentti ${run.agentId} · seuraa Konsoli-näkymässä tai terminaalissa: claude attach ${run.agentId}` }));
   if (run.error) parts.push(el('div', { className: 'err pre', textContent: run.error }));
   if (run.waitingFor) {
@@ -314,6 +316,69 @@ function renderResearchRun(box, d) {
   if (buttons.children.length) parts.push(buttons);
   if (d.report) parts.push(el('h3', { textContent: 'Raportti', style: 'margin-top:10px' }), el('div', { className: 'pre report', textContent: d.report }));
   parts.push(...followupList(d.followups, card));
+  box.replaceChildren(...parts);
+}
+
+// ---- card detail: a UI comparison's list of differences and its screenshots ----
+const FINDING_CATEGORY = { regression: 'Rikki', unintended: 'Tahaton muutos', intended: 'Tarkoituksellinen', data: 'Datan ero' };
+const FINDING_SEVERITY = { high: 'Korkea', medium: 'Keskitaso', low: 'Matala' };
+const SEVERITY_RANK = { high: 0, medium: 1, low: 2 };
+const compareImageUrl = (id, path) => `/api/cards/${id}/compare/image?path=${encodeURIComponent(path)}`;
+
+function paintCompareButton(run) {
+  const box = document.getElementById('d-compare');
+  if (!run?.compare) return box.replaceChildren();
+  if (box.dataset.shown) return; // keep an opened list while the run data keeps polling
+  const b = el('button', { type: 'button', textContent: 'Näytä erolista ja kuvat' });
+  b.addEventListener('click', () => loadCompare());
+  box.replaceChildren(el('h3', { textContent: 'Erolista' }), b);
+}
+
+/** Old, new and diff side by side; a click opens the full image. */
+function comparePairView(id, p) {
+  const shot = (path, label) => (path
+    ? el('figure', {}, el('a', { href: compareImageUrl(id, path), target: '_blank', rel: 'noopener' }, el('img', { src: compareImageUrl(id, path), alt: `${label}: ${p.id}`, loading: 'lazy' })), el('figcaption', { textContent: label }))
+    : el('figure', {}, el('div', { className: 'muted', textContent: '(ei kuvaa)' }), el('figcaption', { textContent: label })));
+  return el('div', { className: 'cmp-pair' }, shot(p.old, 'Vanha'), shot(p.new, 'Uusi'), shot(p.diff, 'Ero'));
+}
+
+async function loadCompare() {
+  const box = document.getElementById('d-compare');
+  const id = openId;
+  box.dataset.shown = '1';
+  box.replaceChildren(el('h3', { textContent: 'Erolista' }), el('div', { className: 'muted', textContent: 'Haetaan…' }));
+  let d;
+  try { d = await api(`/api/cards/${id}/compare`); }
+  catch (e) { delete box.dataset.shown; toast(e.message); return paintCompareButton({ compare: true }); }
+  if (id !== openId) return;
+  const again = el('button', { type: 'button', textContent: 'Päivitä', style: 'margin-bottom:6px' });
+  again.addEventListener('click', () => loadCompare());
+  const parts = [el('h3', { textContent: 'Erolista' }), again];
+  const pairs = new Map(d.pairs.map((p) => [p.id, p]));
+  if (!d.findings.length && !d.pairs.length) parts.push(el('div', { className: 'muted', textContent: 'Ei vielä tuloksia. Agentti kirjoittaa kuvat ja erolistan vertailun edetessä.' }));
+  const counts = Object.keys(FINDING_CATEGORY).map((k) => [k, d.findings.filter((f) => f.category === k).length]).filter(([, n]) => n);
+  if (counts.length) parts.push(el('div', { className: 'muted', textContent: counts.map(([k, n]) => `${FINDING_CATEGORY[k]}: ${n}`).join(' · ') }));
+  for (const f of [...d.findings].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])) {
+    const head = el('div', { className: 'cmp-head' },
+      el('span', { className: `cmp-cat c-${f.category}`, textContent: FINDING_CATEGORY[f.category] }),
+      el('span', { className: `cmp-sev s-${f.severity}`, textContent: FINDING_SEVERITY[f.severity] }),
+      el('strong', { textContent: `${f.id} ${f.title}` }),
+      el('span', { className: 'muted', textContent: [f.platform, f.screen].filter(Boolean).join(' · ') }));
+    const item = el('div', { className: 'cmp-finding' }, head, el('div', { className: 'pre', textContent: `${f.description}${f.cause ? `\nSyy: ${f.cause}` : ''}` }));
+    if (f.pair && pairs.has(f.pair)) item.append(comparePairView(id, pairs.get(f.pair)));
+    parts.push(item);
+  }
+  const changed = d.pairs.filter((p) => p.diffPixels > 0).sort((a, b) => b.diffRatio - a.diffRatio);
+  if (d.pairs.length) {
+    const all = el('details', {}, el('summary', { textContent: `Kaikki kuvaparit: ${d.pairs.length}, joista ${changed.length} eroaa${d.missing.length ? `, ${d.missing.length} vain toisessa versiossa` : ''}` }));
+    for (const p of [...changed, ...d.pairs.filter((x) => !x.diffPixels)]) {
+      const pair = el('details', {}, el('summary', { textContent: `${(p.diffRatio * 100).toFixed(2)} %  ${p.id}` }));
+      pair.addEventListener('toggle', () => { if (pair.open && pair.children.length === 1) pair.append(comparePairView(id, p)); }); // images load when opened
+      all.append(pair);
+    }
+    for (const m of d.missing) all.append(el('div', { className: 'muted', textContent: `Vain ${m.has === 'old' ? 'vanhassa' : 'uudessa'}: ${m.id}` }));
+    parts.push(all);
+  }
   box.replaceChildren(...parts);
 }
 
@@ -366,7 +431,7 @@ let openId = null, refineJson = '', es = null, pollTimer = null;
 
 function setDetailMeta(c) {
   paintDeps(c);
-  document.getElementById('d-meta').textContent = `${c.kind === 'research' ? 'Selvitys · ' : ''}${LABELS[c.status]}${phaseInfo.cards[c.id] ? ` (${phaseInfo.cards[c.id].label})` : ''} · ${PRIO[c.priority]}${c.repos.length ? ' · ' + c.repos.join(', ') : ''}${c.baseBranch ? ` → ${c.baseBranch}` : ''}${cardTokens(c.id)}`;
+  document.getElementById('d-meta').textContent = `${kindLabel(c) ? `${kindLabel(c)} · ` : ''}${LABELS[c.status]}${phaseInfo.cards[c.id] ? ` (${phaseInfo.cards[c.id].label})` : ''} · ${PRIO[c.priority]}${c.repos.length ? ' · ' + c.repos.join(', ') : ''}${c.baseBranch ? ` → ${c.baseBranch}` : ''}${cardTokens(c.id)}`;
   paintBase(c);
 }
 
@@ -445,6 +510,9 @@ function openDetail(id) {
   const diffBox = document.getElementById('d-diff');
   diffBox.replaceChildren();
   delete diffBox.dataset.shown;
+  const compareBox = document.getElementById('d-compare');
+  compareBox.replaceChildren();
+  delete compareBox.dataset.shown;
   const c = allCards.find((x) => x.id === id);
   document.getElementById('d-title').textContent = c.title;
   setDetailMeta(c);
@@ -569,6 +637,13 @@ function renderRefine(r, c) {
 
   if (r.state === 'running') {
     parts.push(el('section', {}, el('h3', { textContent: 'Tarkennus' }), el('div', { className: 'muted', textContent: `Käynnissä, vuoro ${r.turn}…` })));
+  } else if (r.turn === 0 && canRefine && c.kind === 'research' && kindLabel(c) === 'UI-vertailu') {
+    // A comparison changes nothing either: its agent starts from the brief and the old versions.
+    const b = el('button', { className: 'primary', textContent: 'Aloita vertailu' });
+    b.addEventListener('click', () => act('research/start'));
+    const olds = Object.entries(c.compareWith).map(([repo, ref]) => `${repo} @ ${ref}`).join(', ');
+    parts.push(el('section', {}, el('h3', { textContent: 'UI-vertailu' }),
+      el('div', { className: 'muted', textContent: `Agentti ajaa vanhan version (${olds}) ja uuden version (${c.baseBranch ?? 'kohdehaara'}) rinnakkain selaimessa ja Android-emulaattoreilla, vertaa näkymät ja toiminnan ja kirjoittaa erolistan. Kerro kuvauksessa tarvittaessa, mitä näkymiä, rooleja tai polkuja vertaillaan. Vertailuja ajetaan yksi kerrallaan.` }), b));
   } else if (r.turn === 0 && canRefine && c.kind === 'research') {
     // A research card changes nothing, so it needs no plan: its agent starts from the brief.
     const b = el('button', { className: 'primary', textContent: 'Aloita selvitys' });

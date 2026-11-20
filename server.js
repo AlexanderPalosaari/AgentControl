@@ -23,6 +23,7 @@ import { EFFORTS, MODEL_ALIASES } from './lib/models.js';
 import { createOrchestrator } from './lib/orchestrator.js';
 import { MAX_CANVAS_BODY, createSandbox } from './lib/sandbox.js';
 import { MAX_IMAGE, createAttachments } from './lib/attachments.js';
+import { compareImage, compareResults } from './lib/compare.js';
 import { createNextSteps, createPhases } from './lib/next.js';
 import { createActivity } from './lib/activity.js';
 import { createTrust } from './lib/trust.js';
@@ -292,6 +293,16 @@ export function createApp({ dataDir, token, archiveDays = 30, claude = createCla
           res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
           return res.end(data);
         }
+      }
+
+      // A UI comparison's results: its list of differences and the screenshot pairs, and one image at a time.
+      const cm = url.pathname.match(/^\/api\/cards\/([^/]+)\/compare(\/image)?$/);
+      if (cm && req.method === 'GET') {
+        const card = await store.get(cm[1]);
+        if (!cm[2]) return send(res, 200, await compareResults(store.dir(card.id)));
+        const { data, contentType } = await compareImage(store.dir(card.id), url.searchParams.get('path'));
+        res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(data);
       }
 
       const dm = url.pathname.match(/^\/api\/cards\/([^/]+)\/diff$/);

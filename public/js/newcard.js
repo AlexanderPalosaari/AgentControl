@@ -29,6 +29,11 @@ async function loadRepoChips() {
 reposInput.addEventListener('input', paintRepoChips);
 let newDeps = null; // the dependency editor of the open new-card form
 
+// A UI comparison is a research card with old versions: their field shows only for that choice.
+const chosenKind = () => document.querySelector('input[name="f-kind"]:checked')?.value ?? 'task';
+const paintKind = () => { document.getElementById('f-compare-box').hidden = chosenKind() !== 'compare'; };
+for (const r of document.querySelectorAll('input[name="f-kind"]')) r.addEventListener('change', paintKind);
+
 document.getElementById('new').addEventListener('click', () => {
   loadRepoChips();
   const prio = document.getElementById('f-priority');
@@ -38,6 +43,7 @@ document.getElementById('new').addEventListener('click', () => {
   document.getElementById('error').textContent = '';
   draftImages = [];
   paintDraftImages();
+  paintKind();
   dlg.showModal();
 });
 
@@ -74,13 +80,17 @@ document.getElementById('cancel').addEventListener('click', () => dlg.close());
 document.getElementById('form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   try {
+    const kind = chosenKind();
+    const compareWith = kind === 'compare' ? document.getElementById('f-compare').value.trim() : '';
+    if (kind === 'compare' && !compareWith) throw new Error('Anna vähintään yksi vanha versio, esim. Peltec=67814f6');
     const card = await api('/api/cards', { method: 'POST', body: {
       title: document.getElementById('f-title').value,
       brief: document.getElementById('f-brief').value,
       repos: document.getElementById('f-repos').value.split(',').map((s) => s.trim()).filter(Boolean),
       baseBranch: document.getElementById('f-base').value.trim() || null,
       priority: document.getElementById('f-priority').value,
-      kind: document.querySelector('input[name="f-kind"]:checked')?.value ?? 'task',
+      kind: kind === 'compare' ? 'research' : kind,
+      ...(compareWith ? { compareWith } : {}),
       deps: newDeps?.get() ?? [],
     } });
     const images = draftImages;
@@ -89,6 +99,7 @@ document.getElementById('form').addEventListener('submit', async (ev) => {
     for (const blob of images) await uploadImage(card.id, blob).catch((e) => toast(`Kuvaa ei tallennettu: ${e.message}`));
     document.getElementById('form').reset();
     paintRepoChips();
+    paintKind();
     dlg.close();
     await refresh(true);
   } catch (e) { document.getElementById('error').textContent = e.message; }

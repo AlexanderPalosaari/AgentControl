@@ -579,3 +579,89 @@ describe('research cards', () => {
     assert.equal((await getCard(r.id)).status, 'running', 'a confirmed start does not wait in the queue for its dependencies');
   });
 });
+
+describe('UI comparison cards', () => {
+  let oldSha;
+  before(() => {
+    // The old version is a tag on today's main; then main moves on, in a clone of its own so the repo's folder stays as it is.
+    const repo = join(reposRoot, 'demo');
+    sh(repo, 'fetch', '-q', 'origin');
+    oldSha = sh(repo, 'rev-parse', 'origin/main');
+    sh(repo, 'tag', 'ui-old', oldSha);
+    sh(dir, 'clone', '-q', join(dir, 'origin.git'), 'ui-clone');
+    writeFileSync(join(dir, 'ui-clone', 'ui.txt'), 'new\n');
+    sh(join(dir, 'ui-clone'), 'add', '.');
+    sh(join(dir, 'ui-clone'), 'commit', '-qm', 'new ui');
+    sh(join(dir, 'ui-clone'), 'push', '-q', 'origin', 'HEAD:main');
+  });
+
+  test('run the old version beside the new one, may run apps but never commit, and remove both checkouts when done', async () => {
+    const card = await newCard({ title: 'Vertaa UI', kind: 'research', compareWith: { demo: 'ui-old' } });
+    assert.equal((await call('POST', `/api/cards/${card.id}/research/start`, {})).status, 202);
+    await runner.tick();
+    assert.equal((await getCard(card.id)).status, 'running');
+    const run = getRun(card.id);
+    assert.equal(run.compare, true);
+    const [old] = run.oldWorktrees;
+    assert.deepEqual([old.repo, old.ref, old.sha], ['demo', 'ui-old', oldSha]);
+    assert.equal(old.path, join(data, 'worktrees', card.id, '_old', 'demo'));
+    assert.equal(sh(old.path, 'rev-parse', 'HEAD'), oldSha);
+    assert.equal(sh(old.path, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD', 'detached: no branch is made for the old side');
+    assert.equal(existsSync(join(old.path, 'ui.txt')), false, 'the old side has not got the new commit');
+    const wt = run.worktrees[0];
+    assert.equal(readFileSync(join(wt.path, 'ui.txt'), 'utf8').trim(), 'new', 'the new side is the base branch as on origin');
+    assert.ok(trusted.includes(old.path), 'the old checkout is trusted too');
+
+    const prompt = readFileSync(cardFile(card.id, 'prompt.md'), 'utf8');
+    assert.match(prompt, /# UI comparison: Vertaa UI/);
+    assert.ok(prompt.includes(old.path) && prompt.includes(wt.path), 'both versions are named');
+    assert.match(prompt, /AC_vertailu_vanha/);
+    assert.match(prompt, /ui-diff\.js/);
+    assert.match(prompt, new RegExp(`isolation key \`ac_${card.id.replace(/-/g, '_')}\``));
+
+    const started = calls().findLast((c) => c.args[0] === '--bg');
+    const allowed = started.args.slice(started.args.indexOf('--allowedTools') + 1, started.args.indexOf('--disallowedTools'));
+    assert.ok(['mcp__chrome-devtools', 'mcp__mobile', 'Bash(adb:*)', 'Bash(dotnet build:*)'].every((t) => allowed.includes(t)), 'drives the browser and the emulators and builds');
+    assert.ok(!allowed.some((t) => /git (add|commit|push)/.test(t)), 'never commits');
+    assert.ok(started.args.includes('Bash(git commit:*)') && started.args.includes('mcp__mobile__mobile_allocate_remote_device'), 'committing and cloud devices are refused');
+    const addDirs = started.args.flatMap((a, i) => (a === '--add-dir' ? [started.args[i + 1]] : []));
+    assert.ok(addDirs.includes(realpathSync.native(old.path)), 'the agent may work in the old checkout');
+
+    writeFileSync(cardFile(card.id, 'report.md'), '## Erot\n1 regressio');
+    setJob(run.agentId, { status: 'idle', state: 'done' });
+    await runner.tick();
+    assert.equal((await getCard(card.id)).status, 'review');
+    assert.equal(getRun(card.id).review, undefined, 'a comparison changed no code: no code review');
+
+    assert.equal((await call('PATCH', `/api/cards/${card.id}`, { status: 'done' })).status, 200);
+    assert.equal(existsSync(old.path), false, 'the old checkout is removed once the comparison is done');
+    assert.equal(existsSync(wt.path), false);
+    assert.ok(!sh(join(reposRoot, 'demo'), 'worktree', 'list').includes('_old'), 'and git forgets it');
+  });
+
+  test('comparisons run one at a time, since they share the emulators; other cards are not held up', async () => {
+    const a = await newCard({ title: 'V1', kind: 'research', compareWith: { demo: 'ui-old' } });
+    const b = await newCard({ title: 'V2', kind: 'research', compareWith: { demo: oldSha } });
+    const r = await newCard({ title: 'Tavallinen selvitys', kind: 'research' });
+    for (const c of [a, b, r]) await call('POST', `/api/cards/${c.id}/research/start`, {});
+    await runner.tick();
+    assert.equal((await getCard(a.id)).status, 'running');
+    assert.equal((await getCard(b.id)).status, 'ready', 'waits for the emulators');
+    assert.equal((await getCard(r.id)).status, 'running');
+
+    writeFileSync(cardFile(a.id, 'report.md'), 'valmis');
+    setJob(getRun(a.id).agentId, { status: 'idle', state: 'done' });
+    await runner.tick();
+    assert.equal((await getCard(a.id)).status, 'review');
+    assert.equal((await getCard(b.id)).status, 'running', 'the next comparison starts once the emulators are free');
+    assert.equal(getRun(b.id).oldWorktrees[0].sha, oldSha, 'a commit works as the old version too');
+  });
+
+  test('an old version that does not exist stops the start with a clear error', async () => {
+    const card = await newCard({ title: 'V?', kind: 'research', compareWith: { demo: 'no-such-tag' } });
+    await call('POST', `/api/cards/${card.id}/research/start`, {});
+    await runner.tick();
+    assert.equal((await getCard(card.id)).status, 'needs_input');
+    assert.match(getRun(card.id).error, /no-such-tag was not found/);
+  });
+});

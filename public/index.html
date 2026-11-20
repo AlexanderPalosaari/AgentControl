@@ -139,6 +139,12 @@
     <div class="kind-pick" role="radiogroup" aria-label="Kortin tyyppi">
       <label><input type="radio" name="f-kind" value="task" checked> <b>Toteutus</b><span class="muted">Agentti muuttaa koodia omassa haarassaan.</span></label>
       <label><input type="radio" name="f-kind" value="research"> <b>Selvitys</b><span class="muted">Agentti vain tutkii (koodi, dokumentit, verkko) ja kirjoittaa raportin. Ei koodimuutoksia, repo on valinnainen.</span></label>
+      <label><input type="radio" name="f-kind" value="compare"> <b>UI-vertailu</b><span class="muted">Agentti ajaa vanhan ja uuden version rinnakkain (selain ja Android-emulaattori), vertaa ulkoasun ja toiminnan ja kirjoittaa erolistan. Ei koodimuutoksia.</span></label>
+    </div>
+    <div id="f-compare-box" hidden>
+      <label for="f-compare">Vanhat versiot (repo=commit, haara tai tagi; pilkulla erotettuna)</label>
+      <input id="f-compare" placeholder="esim. Peltec=67814f6, Peltec.WebClient=e07537b" autocomplete="off">
+      <div class="muted">Uusi versio on kohdehaara. Repo, jolle ei anneta vanhaa versiota, on molemmissa sama. Repot pitää valita myös alempana.</div>
     </div>
     <label for="f-title">Otsikko</label>
     <input id="f-title" required maxlength="200">
@@ -182,6 +188,7 @@
   <section><h3>Kuvat</h3><div id="d-images" class="thumbs"></div><div class="paste-hint">Liitä kuva tähän korttiin Ctrl+V:llä. Kortin agentit näkevät kuvat.</div></section>
   <section id="d-run"></section>
   <section id="d-diff"></section>
+  <section id="d-compare"></section>
   <section id="d-refine"></section>
   <section><h3>Live</h3><div class="pre" id="live"></div></section>
 </dialog>

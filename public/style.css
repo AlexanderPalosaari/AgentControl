@@ -475,7 +475,7 @@ body[data-view="konsoli"] #next, body[data-view="konsoli"] #agents, body[data-vi
 
 /* research cards, and the dependency editor */
 .kind-research { color: var(--violet); font-weight: 600; }
-.kind-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 4px; }
+.kind-pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 4px; }
 .kind-pick label { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; color: var(--text); }
 .kind-pick label:has(input:checked) { border-color: var(--accent); background: rgba(108, 176, 255, .08); }
 .kind-pick input { grid-row: span 2; margin-top: 3px; }
@@ -486,6 +486,24 @@ body[data-view="konsoli"] #next, body[data-view="konsoli"] #agents, body[data-vi
 .deps-editor .dep-row select { min-width: 0; }
 .deps-editor > button { align-self: flex-start; }
 .followup { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; margin-bottom: 6px; }
+
+#f-compare-box .muted { font-size: 12.5px; margin-top: 4px; }
+
+/* a UI comparison's list of differences */
+.cmp-finding { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.cmp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 4px; }
+.cmp-cat, .cmp-sev { font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border2); }
+.cmp-cat.c-regression { color: var(--high); border-color: var(--high); }
+.cmp-cat.c-unintended { color: var(--amber); border-color: var(--amber); }
+.cmp-cat.c-intended { color: var(--green); border-color: var(--green); }
+.cmp-cat.c-data, .cmp-sev { color: var(--low); }
+.cmp-sev.s-high { color: var(--high); }
+.cmp-pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.cmp-pair figure { margin: 0; }
+.cmp-pair img { width: 100%; max-height: 360px; object-fit: contain; object-position: top; border: 1px solid var(--border2); border-radius: 6px; background: #0B0D0E; display: block; }
+.cmp-pair figcaption { font-size: 12px; color: var(--muted); margin-top: 2px; }
+#d-compare details { margin: 4px 0; }
+#d-compare summary { cursor: pointer; }
 
 /* the day summary (Komentokeskus) */
 #day-summary { display: none; }
