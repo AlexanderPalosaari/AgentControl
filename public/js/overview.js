@@ -88,6 +88,7 @@ function renderNext() {
       el('span', { className: 'go', textContent: x.action }));
     b.addEventListener('click', async () => {
       if (x.attach) return openPermissionPrompt(x.card); // the row says "open the prompt": do exactly that
+      if (!x.card && !x.project) return toast(x.detail || x.what); // about the app itself (e.g. the Claude CLI): nothing to open
       return x.card && allCards.some((c) => c.id === x.card) ? openDetail(x.card) : openProjectDialog(x.project);
     });
     return b;
@@ -97,7 +98,7 @@ function renderNext() {
 }
 
 // ---- event log: a live stream of what happens, kept on disk across restarts (/api/events/stream) ----
-const KIND_LABEL = { card: 'kortti', agent: 'agentti', refine: 'tarkennus', review: 'katselmointi', project: 'projekti', ohjaaja: 'ohjaaja', pr: 'PR', error: 'virhe', app: 'sovellus' };
+const KIND_LABEL = { card: 'kortti', agent: 'agentti', refine: 'tarkennus', review: 'katselmointi', project: 'projekti', ohjaaja: 'ohjaaja', pr: 'PR', boards: 'Boards', error: 'virhe', app: 'sovellus' };
 const logPane = document.getElementById('logpane');
 const logList = document.getElementById('log-list');
 const logFilter = document.getElementById('log-filter');

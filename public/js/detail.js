@@ -141,6 +141,7 @@ function renderRun(d) {
     el('span', { className: 'muted', textContent: run.model ? ` · ${run.model}${run.effort ? ' / ' + run.effort : ''}` : '' })));
   for (const w of run.worktrees) parts.push(el('div', { className: 'muted', textContent: `${w.repo}: ${w.branch}, kohde ${targetOf(w)} (${w.path})` }));
   if (run.agentId) parts.push(el('div', { className: 'muted', textContent: `agentti ${run.agentId} · avaa terminaalissa: claude attach ${run.agentId}` }));
+  if (d.env) parts.push(envDetails(d.env));
   if (run.review) {
     const rv = run.review;
     const head = rv.state === 'failed'
@@ -220,6 +221,7 @@ function renderRun(d) {
       });
       parts.push(b);
     }
+    parts.push(...prThreadsBox(card, run, prs, d.prReplies ?? [], waiting));
   }
   if (card?.status === 'review' && d.localMerge) {
     const b = el('button', { className: 'primary', textContent: `Hyväksy työ haaraan ${targetsOf(run)}`, style: 'margin-top:8px' });
@@ -250,6 +252,95 @@ function renderRun(d) {
   if (d.commitMessage) parts.push(el('h3', { textContent: 'Ehdotettu commit-viesti', style: 'margin-top:10px' }), el('div', { className: 'pre', textContent: d.commitMessage }));
   parts.push(...followupList(d.followups, card));
   box.replaceChildren(...parts);
+}
+
+/**
+ * The reviewers' open comment threads on the card's pull requests, a button that hands them to the card's agent,
+ * and the answers it wrote, which are posted only when the person says so (after the fixes are pushed).
+ */
+function prThreadsBox(card, run, prs, replies, waiting) {
+  const open = prs.filter((p) => p.state === 'active').flatMap((p) => (p.threads ?? []).map((t) => ({
+    p, t, sent: p.sentThreads?.[t.id] != null && p.sentThreads[t.id] === t.comments.at(-1)?.id,
+  })));
+  const answers = replies.filter((r) => r.open);
+  if (!open.length && !answers.length) return [];
+  const parts = [];
+  const resolved = prs.reduce((n, p) => n + (p.state === 'active' ? p.resolvedThreads ?? 0 : 0), 0);
+  if (open.length) {
+    const fresh = open.filter((x) => !x.sent);
+    parts.push(el('h4', { textContent: `Avoimet kommentit (${open.length}${fresh.length ? `, ${fresh.length} uutta` : ''})${resolved ? ` · ${resolved} ratkaistu` : ''}`, style: 'margin:10px 0 4px' }));
+    for (const { p, t, sent } of open) {
+      const last = t.comments.at(-1);
+      const where = t.file ? `${t.file}${t.line ? ':' + t.line : ''}` : 'koko pull request';
+      parts.push(el('details', { className: 'pr-thread' },
+        el('summary', { className: sent ? 'muted' : '', textContent: `${prs.length > 1 ? `${p.repo} #${p.id} · ` : ''}${where} · ${last?.author || 'katselmoija'}: ${String(last?.content ?? '').split('\n')[0].slice(0, 140)}${sent ? ' (agentti sai jo)' : ''}` }),
+        ...t.comments.map((c) => el('div', { className: 'pre', style: 'margin-top:4px', textContent: `${c.author || 'katselmoija'}${c.at ? ` · ${c.at.slice(0, 16).replace('T', ' ')}` : ''}\n${c.content}` }))));
+    }
+    if (card?.status === 'review' && run.state === 'finished' && run.agentId) {
+      const all = !fresh.length;
+      const n = all ? open.length : fresh.length;
+      const b = el('button', { className: fresh.length ? 'primary' : '', textContent: all ? 'Anna agentille kommentit uudelleen' : `Anna agentin korjata kommentit (${n})`, style: 'margin-top:8px' });
+      b.addEventListener('click', async () => {
+        if (!(await confirmBox({
+          title: 'Anna agentin korjata kommentit',
+          text: `Agentti saa ${n === 1 ? 'yhden kommenttiketjun' : `${n} kommenttiketjua`}. Se korjaa koodin siltä osin kuin kommentti on oikeassa, ajaa testit, committaa samaan haaraan ja kirjoittaa vastauksen jokaiseen ketjuun.\n\nMitään ei lähetetä Azure DevOpsiin: näet korjaukset ja vastaukset ensin, ja päätät itse, milloin pull request päivitetään ja vastaukset lähetetään.`,
+          ok: 'Anna agentille',
+        }))) return;
+        b.disabled = true;
+        try {
+          await api(`/api/cards/${card.id}/pr/comments`, { method: 'POST', body: { all } });
+          reply(`Agentti käsittelee PR-kommentit: ${card.title}. Työ palaa katselmointiin, kun se on valmis.`);
+          await refresh(true);
+          runJson = '';
+          await loadRun();
+        } catch (e) { b.disabled = false; toast(e.message); }
+      });
+      parts.push(b);
+    }
+  }
+  if (answers.length) {
+    parts.push(el('h4', { textContent: `Agentin vastaukset kommentteihin (${answers.length})`, style: 'margin:10px 0 4px' }));
+    for (const r of answers) {
+      parts.push(el('div', { className: 'pre', textContent: `${prs.length > 1 ? `${r.repo} #${r.pr} · ` : ''}ketju ${r.thread}${r.fixed ? ' · korjattu' : ''}\n${r.reply}` }));
+    }
+    if (card?.status === 'review') {
+      const b = el('button', { className: waiting.length ? '' : 'primary', textContent: 'Lähetä vastaukset kommentteihin', style: 'margin-top:8px', disabled: waiting.length > 0 });
+      b.addEventListener('click', async () => {
+        const fixed = answers.filter((r) => r.fixed).length;
+        if (!(await confirmBox({
+          title: 'Lähetä vastaukset',
+          text: `${answers.length === 1 ? 'Vastaus lähetetään' : `${answers.length} vastausta lähetetään`} pull requestiin sinun nimissäsi${fixed ? `, ja ${fixed === 1 ? 'korjatuksi merkitty ketju merkitään' : `${fixed} korjatuksi merkittyä ketjua merkitään`} tilaan Fixed` : ''}.`,
+          ok: 'Lähetä',
+        }))) return;
+        b.disabled = true;
+        try {
+          const out = await api(`/api/cards/${card.id}/pr/replies`, { method: 'POST', body: {} });
+          if (out.failed?.length) await confirmBox({ title: 'Osa vastauksista ei mennyt perille', text: out.failed.map((f) => `ketju ${f.thread}: ${f.error}`).join('\n'), ok: 'Selvä' });
+          else toast(`Vastaukset lähetetty (${out.posted.length})`);
+          runJson = '';
+          await loadRun();
+        } catch (e) { b.disabled = false; toast(e.message); }
+      });
+      parts.push(b);
+      if (waiting.length) parts.push(el('div', { className: 'muted', textContent: 'Päivitä pull request ensin, jotta katselmoijat näkevät korjaukset, joista vastaukset kertovat.' }));
+    }
+  }
+  return parts;
+}
+
+const ENV_LABEL = { 'setting-up': 'alustetaan', ready: 'valmis', failed: 'alustus epäonnistui', 'tearing-down': 'puretaan', 'torn-down': 'purettu' };
+
+/** The card's own development environment (from its project's recipe): state, ports, variables and the setup log. */
+function envDetails(env) {
+  const ports = Object.entries(env.ports ?? {});
+  const vars = Object.entries(env.vars ?? {});
+  const bad = env.state === 'failed' || env.teardownError;
+  return el('details', { style: 'margin-top:4px', open: env.state === 'failed' },
+    el('summary', { className: bad ? 'err' : 'muted', textContent: `Kehitysympäristö: ${ENV_LABEL[env.state] ?? env.state}${ports.length ? ` · portit ${ports.map(([k, v]) => `${k} ${v}`).join(', ')}` : ''}` }),
+    env.error ? el('div', { className: 'err pre', textContent: env.error }) : '',
+    env.teardownError ? el('div', { className: 'err pre', textContent: `Purku: ${env.teardownError}` }) : '',
+    vars.length ? el('div', { className: 'pre mono', style: 'margin-top:4px', textContent: vars.map(([k, v]) => `${k}=${v}`).join('\n') }) : '',
+    env.log ? el('div', { className: 'pre mono', style: 'margin-top:4px;max-height:220px;overflow:auto;font-size:12px', textContent: env.log }) : '');
 }
 
 /** The agent's follow-up suggestions, each with a button that makes it an Inbox card (same repositories, waiting for nothing). */
@@ -323,6 +414,9 @@ function renderResearchRun(box, d) {
 const FINDING_CATEGORY = { regression: 'Rikki', unintended: 'Tahaton muutos', intended: 'Tarkoituksellinen', data: 'Datan ero' };
 const FINDING_SEVERITY = { high: 'Korkea', medium: 'Keskitaso', low: 'Matala' };
 const SEVERITY_RANK = { high: 0, medium: 1, low: 2 };
+const CATEGORY_RANK = Object.fromEntries(Object.keys(FINDING_CATEGORY).map((k, i) => [k, i])); // regression first, data last
+/** The most severe first; of the same severity, what is broken before what only differs. */
+const byFindingRank = (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || CATEGORY_RANK[a.category] - CATEGORY_RANK[b.category];
 const compareImageUrl = (id, path) => `/api/cards/${id}/compare/image?path=${encodeURIComponent(path)}`;
 
 function paintCompareButton(run) {
@@ -335,12 +429,336 @@ function paintCompareButton(run) {
 }
 
 /** Old, new and diff side by side; a click opens the full image. */
-function comparePairView(id, p) {
+function comparePairSide(id, p) {
   const shot = (path, label) => (path
     ? el('figure', {}, el('a', { href: compareImageUrl(id, path), target: '_blank', rel: 'noopener' }, el('img', { src: compareImageUrl(id, path), alt: `${label}: ${p.id}`, loading: 'lazy' })), el('figcaption', { textContent: label }))
     : el('figure', {}, el('div', { className: 'muted', textContent: '(ei kuvaa)' }), el('figcaption', { textContent: label })));
   return el('div', { className: 'cmp-pair' }, shot(p.old, 'Vanha'), shot(p.new, 'Uusi'), shot(p.diff, 'Ero'));
 }
+
+/**
+ * The old and the new screenshot on top of each other with a divider between them: the old one left of it, the
+ * new one right of it. Dragging moves the divider. `fit` sizes it for the card ('inline') or the presentation
+ * ('show'); with `keys` the divider also moves with the arrow keys (the presentation uses them for its slides).
+ * Both images are drawn on the larger of the two sizes, so a size change shows as an empty edge.
+ */
+function compareSlider(id, p, { fit = 'inline', keys = true } = {}) {
+  const w = Math.max(p.sizeOld?.[0] ?? 0, p.sizeNew?.[0] ?? 0) || 1;
+  const h = Math.max(p.sizeOld?.[1] ?? 0, p.sizeNew?.[1] ?? 0) || 1;
+  const box = (size) => `width:${((size?.[0] ?? w) / w) * 100}%;height:${((size?.[1] ?? h) / h) * 100}%`;
+  const img = (path, size, label) => el('img', { src: compareImageUrl(id, path), alt: `${label}: ${p.id}`, draggable: false, loading: fit === 'inline' ? 'lazy' : 'eager', style: box(size) });
+  const handle = el('div', { className: 'cmp-handle', tabIndex: keys ? 0 : -1 });
+  handle.setAttribute('role', 'slider');
+  handle.setAttribute('aria-label', 'Raja: vasemmalla vanha, oikealla uusi');
+  const slider = el('div', { className: 'cmp-slider' },
+    img(p.new, p.sizeNew, 'Uusi'),
+    el('div', { className: 'cmp-oldclip' }, img(p.old, p.sizeOld, 'Vanha')),
+    el('canvas', { className: 'cmp-marks' }), // drawn when the marks are first shown
+    el('span', { className: 'cmp-tag old', textContent: 'Vanha' }),
+    el('span', { className: 'cmp-tag new', textContent: 'Uusi' }),
+    handle);
+  slider.dataset.diff = p.diff ? compareImageUrl(id, p.diff) : '';
+  slider.style.aspectRatio = `${w} / ${h}`;
+  // A phone screen fits the height it is given; a web page fills the width and, when it is a long one, scrolls.
+  const tall = fit === 'show' ? 'calc(100vh - 190px)' : '560px';
+  const phone = p.id.startsWith('android/') || w < 900;
+  slider.style.width = phone ? `min(100%, calc(${tall} * ${w / h}))` : fit === 'show' ? `min(100%, max(min(100%, 960px), calc(${tall} * ${w / h})))` : '100%';
+  setSliderPos(slider, 50);
+  const move = (ev) => {
+    const r = slider.getBoundingClientRect();
+    setSliderPos(slider, ((ev.clientX - r.left) / r.width) * 100);
+  };
+  slider.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    slider.classList.remove('sweep');
+    slider.setPointerCapture(ev.pointerId);
+    move(ev);
+    slider.addEventListener('pointermove', move);
+  });
+  slider.addEventListener('lostpointercapture', () => slider.removeEventListener('pointermove', move));
+  slider.addEventListener('animationend', (ev) => { if (ev.animationName === 'cmp-sweep') slider.classList.remove('sweep'); });
+  if (keys) {
+    handle.addEventListener('keydown', (ev) => {
+      const now = Number(slider.dataset.pos);
+      const step = ev.shiftKey ? 1 : 5;
+      const to = { ArrowLeft: now - step, ArrowRight: now + step, Home: 0, End: 100 }[ev.key];
+      if (to === undefined) return;
+      ev.preventDefault();
+      slider.classList.remove('sweep');
+      setSliderPos(slider, to);
+    });
+  }
+  return slider;
+}
+
+function setSliderPos(slider, pos) {
+  const v = Math.round(Math.min(100, Math.max(0, pos)) * 10) / 10;
+  slider.dataset.pos = v;
+  slider.style.setProperty('--pos', `${v}%`);
+  slider.querySelector('.cmp-handle').setAttribute('aria-valuenow', Math.round(v));
+}
+
+/** The demo effect: the divider wipes from all old to all new and settles in the middle (CSS animation cmp-sweep). */
+function sweepSlider(slider) {
+  if (!slider.isConnected) return;
+  setSliderPos(slider, 50);
+  slider.classList.remove('sweep');
+  void slider.offsetWidth; // restart the animation
+  slider.classList.add('sweep');
+}
+
+/** Shows or hides the changed pixels as a pulsing red layer over both screenshots. */
+function setSliderMarks(slider, on) {
+  const marks = slider.querySelector('.cmp-marks');
+  if (on && !marks.dataset.drawn && slider.dataset.diff) {
+    marks.dataset.drawn = '1';
+    drawMarks(marks, slider.dataset.diff);
+  }
+  slider.classList.toggle('marks', on && !!slider.dataset.diff);
+  return slider.classList.contains('marks');
+}
+
+/**
+ * Paints the changed pixels of a diff image (pixelmatch's pure red) onto `canvas` and leaves the rest transparent,
+ * so the marks show on a light and a dark page alike (blending the diff image itself hides them on a dark one).
+ */
+async function drawMarks(canvas, url) {
+  const img = new Image();
+  img.src = url;
+  try { await img.decode(); } catch { return; }
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const px = frame.data;
+  for (let i = 0; i < px.length; i += 4) {
+    const changed = px[i] > 200 && px[i + 1] < 80 && px[i + 2] < 80;
+    px[i] = 255; px[i + 1] = 45; px[i + 2] = 85; px[i + 3] = changed ? 220 : 0;
+  }
+  ctx.putImageData(frame, 0, 0);
+}
+
+/** Resolves when both screenshots are ready to draw (or failed), so the sweep shows them and not a blank box. */
+const sliderLoaded = (slider) => Promise.all([...slider.querySelectorAll('img')].map((i) => i.decode().catch(() => {})));
+
+/** A checkpoint only one version has (`m` from diff.json's `missing`): its one screenshot, labelled as such. */
+function compareSingle(id, m, { fit = 'inline' } = {}) {
+  const label = m.has === 'old' ? 'Vain vanhassa' : 'Vain uudessa';
+  const box = el('div', { className: `cmp-single ${fit}` },
+    el('img', { src: compareImageUrl(id, `${m.id}.${m.has}.png`), alt: `${label}: ${m.id}`, draggable: false, loading: fit === 'inline' ? 'lazy' : 'eager' }),
+    el('span', { className: `cmp-tag ${m.has}`, textContent: label }));
+  box.addEventListener('animationend', (ev) => { if (ev.animationName === 'cmp-reveal') box.classList.remove('reveal'); });
+  return box;
+}
+
+/** The demo effect of a lone screenshot: it is drawn in from the left (CSS animation cmp-reveal). */
+function revealSingle(box) {
+  if (!box.isConnected) return;
+  box.classList.remove('reveal');
+  void box.offsetWidth;
+  box.classList.add('reveal');
+}
+
+/** Plays the effect that fits: the sweep of a slider, the reveal of a lone screenshot. */
+const playCompare = (box) => (box.classList.contains('cmp-single') ? revealSingle(box) : sweepSlider(box));
+
+/** A picture in the card plays its effect once, the first time it comes into view, unless the system asks for less motion. */
+const sweepWhenSeen = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    sweepWhenSeen.unobserve(e.target);
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) sliderLoaded(e.target).then(() => playCompare(e.target));
+  }
+}, { threshold: 0.35 });
+
+/** A lone screenshot in the card, with the replay and the presentation buttons like a pair has. */
+function compareSingleView(id, m, onShow) {
+  const single = compareSingle(id, m);
+  const replay = el('button', { type: 'button', textContent: '↻ Toista', title: 'Piirrä näkymä uudelleen esiin' });
+  replay.addEventListener('click', () => revealSingle(single));
+  const bar = el('div', { className: 'cmp-bar' }, el('span', { className: 'muted', textContent: m.has === 'old' ? 'Tämä näkymä on vain vanhassa versiossa.' : 'Tämä näkymä on vain uudessa versiossa.' }), replay);
+  if (onShow) {
+    const b = el('button', { type: 'button', textContent: '▶ Esitä', title: 'Avaa tämä ero esitystilaan' });
+    b.addEventListener('click', onShow);
+    bar.append(b);
+  }
+  sweepWhenSeen.observe(single);
+  return el('div', { className: 'cmp-view' }, bar, single);
+}
+
+/** A pair in the card: the slider, or old, new and diff side by side. `onShow` opens it in the presentation. */
+function comparePairView(id, p, onShow) {
+  if (!p.old || !p.new) return comparePairSide(id, p);
+  const slider = compareSlider(id, p);
+  let side = null;
+  const body = el('div', {}, slider);
+  const btn = (text, title) => el('button', { type: 'button', textContent: text, title });
+  const slideBtn = btn('Liukusäädin', 'Vedä rajaa: vasemmalla vanha, oikealla uusi');
+  const sideBtn = btn('Rinnakkain', 'Vanha, uusi ja ero vierekkäin');
+  const marksBtn = btn('Korosta erot', 'Muuttuneet pikselit punaisella');
+  const replay = btn('↻ Toista', 'Pyyhkäise vanhasta uuteen');
+  marksBtn.setAttribute('aria-pressed', 'false');
+  const mode = (m) => {
+    slideBtn.classList.toggle('on', m === 'slider');
+    sideBtn.classList.toggle('on', m === 'side');
+    marksBtn.hidden = replay.hidden = m !== 'slider';
+    body.replaceChildren(m === 'slider' ? slider : (side ??= comparePairSide(id, p)));
+  };
+  slideBtn.addEventListener('click', () => mode('slider'));
+  sideBtn.addEventListener('click', () => mode('side'));
+  marksBtn.addEventListener('click', () => {
+    const on = setSliderMarks(slider, !slider.classList.contains('marks'));
+    marksBtn.classList.toggle('on', on);
+    marksBtn.setAttribute('aria-pressed', String(on));
+  });
+  replay.addEventListener('click', () => sweepSlider(slider));
+  if (!p.diff) marksBtn.disabled = true;
+  const bar = el('div', { className: 'cmp-bar' }, el('div', { className: 'chips' }, slideBtn, sideBtn), marksBtn, replay);
+  if (onShow) {
+    const b = btn('▶ Esitä', 'Avaa tämä ero esitystilaan');
+    b.addEventListener('click', onShow);
+    bar.append(b);
+  }
+  mode('slider');
+  sweepWhenSeen.observe(slider);
+  return el('div', { className: 'cmp-view' }, bar, body);
+}
+
+// ---- the presentation: the differences one at a time on the full screen, each one sweeping from old to new ----
+const cmpShow = document.getElementById('cmpshow');
+let pres = null; // { id, card, data, findings, pairs, i (-1 = the summary slide), marks }
+
+function openCompareShow(id, data, start = -1) {
+  const findings = [...data.findings].sort(byFindingRank);
+  pres = { id, card: allCards.find((x) => x.id === id), data, findings, pairs: new Map(data.pairs.map((p) => [p.id, p])), missing: new Map(data.missing.map((m) => [m.id, m])), i: Math.min(start, findings.length - 1), marks: false };
+  setShowMarks(false);
+  paintShowSlide(0);
+  cmpShow.showModal();
+  document.getElementById(pres.i < pres.findings.length - 1 ? 'cs-next' : 'cs-close').focus();
+}
+
+function setShowMarks(on) {
+  pres.marks = on;
+  const b = document.getElementById('cs-marks');
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', String(on));
+  const slider = document.querySelector('#cs-stage .cmp-slider');
+  if (slider) setSliderMarks(slider, on);
+}
+
+function goShow(i) {
+  if (!pres) return;
+  const to = Math.max(-1, Math.min(pres.findings.length - 1, i));
+  if (to === pres.i) return;
+  const dir = Math.sign(to - pres.i);
+  pres.i = to;
+  paintShowSlide(dir);
+}
+
+/** The opening slide: what was compared and how many differences of each kind were found. */
+function showSummary() {
+  const { card, data, findings } = pres;
+  const olds = Object.entries(card?.compareWith ?? {}).map(([repo, ref]) => `${repo} @ ${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 7) : ref}`).join(', ');
+  const changed = data.pairs.filter((p) => p.diffPixels > 0).length;
+  const counts = Object.keys(FINDING_CATEGORY).map((k) => [k, findings.filter((f) => f.category === k).length]).filter(([, n]) => n);
+  const tiles = counts.map(([k, n], i) => el('div', { className: `cs-count c-${k}`, style: `--i:${i}` }, el('b', { textContent: n }), el('span', { textContent: FINDING_CATEGORY[k] })));
+  return el('div', { className: 'cs-intro' },
+    el('div', { className: 'kicker', textContent: 'UI-vertailu' }),
+    el('h1', { textContent: card?.title ?? 'UI-vertailu' }),
+    el('div', { className: 'cs-versions' },
+      el('span', { className: 'cs-ver old', textContent: `Vanha${olds ? ': ' + olds : ''}` }),
+      el('span', { className: 'cs-arrow', textContent: '→' }),
+      el('span', { className: 'cs-ver new', textContent: `Uusi: ${card?.baseBranch ?? 'kohdehaara'}` })),
+    el('div', { className: 'cs-counts' }, el('div', { className: 'cs-count total', style: '--i:0' }, el('b', { textContent: findings.length }), el('span', { textContent: findings.length === 1 ? 'ero' : 'eroa' })), ...tiles.map((t, i) => { t.style.setProperty('--i', i + 1); return t; })),
+    el('div', { className: 'muted', textContent: `${data.pairs.length} kuvaparia, joista ${changed} eroaa pikseleiltään${data.missing.length ? `, ${data.missing.length} vain toisessa versiossa` : ''}` }),
+    findings.length ? el('div', { className: 'cs-hint', textContent: 'Paina → aloittaaksesi' }) : el('div', { className: 'cs-hint', textContent: 'Eroja ei ole vielä kirjattu.' }));
+}
+
+function paintShowSlide(dir) {
+  const s = pres;
+  const f = s.i >= 0 ? s.findings[s.i] : null;
+  const stage = document.getElementById('cs-stage');
+  const text = document.getElementById('cs-text');
+  cmpShow.classList.toggle('intro', !f);
+  document.getElementById('cs-count').textContent = f ? `${s.i + 1} / ${s.findings.length}` : '';
+  document.getElementById('cs-title').textContent = f ? `${f.id} ${f.title}` : 'Yhteenveto';
+  document.getElementById('cs-tags').replaceChildren(...(f ? [
+    el('span', { className: `cmp-cat c-${f.category}`, textContent: FINDING_CATEGORY[f.category] }),
+    el('span', { className: `cmp-sev s-${f.severity}`, textContent: FINDING_SEVERITY[f.severity] }),
+  ] : []));
+  document.getElementById('cs-prev').disabled = s.i < 0;
+  document.getElementById('cs-next').disabled = s.i >= s.findings.length - 1;
+  const pair = f?.pair ? s.pairs.get(f.pair) : null;
+  const canSlide = !!(pair?.old && pair?.new);
+  const only = !pair && f?.pair ? s.missing.get(f.pair) : null; // a view only one version has
+  document.getElementById('cs-replay').disabled = !canSlide && !only;
+  document.getElementById('cs-marks').disabled = !canSlide || !pair.diff;
+  let picture = null;
+  if (!f) stage.replaceChildren(showSummary());
+  else if (canSlide) {
+    picture = compareSlider(s.id, pair, { fit: 'show', keys: false });
+    setSliderMarks(picture, s.marks);
+    stage.replaceChildren(picture);
+  } else if (only) {
+    picture = compareSingle(s.id, only, { fit: 'show' });
+    stage.replaceChildren(picture);
+  } else stage.replaceChildren(el('div', { className: 'cs-noimage muted', textContent: 'Tähän eroon ei liity kuvaparia.' }));
+  text.replaceChildren(...(f ? [
+    el('div', { className: 'muted', textContent: [f.platform, f.screen].filter(Boolean).join(' · ') }),
+    el('p', { className: 'cs-desc', textContent: f.description }),
+    f.cause ? el('p', {}, el('strong', { textContent: 'Syy: ' }), document.createTextNode(f.cause)) : '',
+    pair ? el('div', { className: 'muted', textContent: `${pair.id} · muuttuneita pikseleitä ${(pair.diffRatio * 100).toFixed(2)} %` }) : '',
+    only ? el('div', { className: 'muted', textContent: `${only.id} · vain ${only.has === 'old' ? 'vanhassa' : 'uudessa'} versiossa` }) : '',
+  ] : []));
+  stage.style.setProperty('--dir', `${dir < 0 ? -48 : dir > 0 ? 48 : 0}px`);
+  for (const box of [stage, text]) {
+    box.scrollTop = 0;
+    box.classList.remove('cs-enter');
+    void box.offsetWidth;
+    box.classList.add('cs-enter');
+  }
+  document.getElementById('cs-dots').replaceChildren(...[null, ...s.findings].map((x, k) => {
+    const d = el('button', { type: 'button', className: `${x ? 'c-' + x.category : 'start'}${k - 1 === s.i ? ' on' : ''}`, title: x ? `${x.id} ${x.title}` : 'Yhteenveto', ariaLabel: x ? x.id : 'Yhteenveto' });
+    d.addEventListener('click', () => goShow(k - 1));
+    return d;
+  }));
+  if (picture) sliderLoaded(picture).then(() => playCompare(picture));
+  // The next slide's screenshots start loading now, so stepping through stays quick.
+  const nextId = s.findings[s.i + 1]?.pair;
+  const next = s.pairs.get(nextId);
+  const nextOnly = s.missing.get(nextId);
+  for (const path of [next?.old, next?.new, nextOnly && `${nextOnly.id}.${nextOnly.has}.png`]) if (path) new Image().src = compareImageUrl(s.id, path);
+}
+
+document.getElementById('cs-prev').addEventListener('click', () => goShow(pres.i - 1));
+document.getElementById('cs-next').addEventListener('click', () => goShow(pres.i + 1));
+document.getElementById('cs-close').addEventListener('click', () => cmpShow.close());
+document.getElementById('cs-marks').addEventListener('click', () => setShowMarks(!pres.marks));
+document.getElementById('cs-replay').addEventListener('click', () => { const p = document.querySelector('#cs-stage .cmp-slider, #cs-stage .cmp-single'); if (p) playCompare(p); });
+const toggleFullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+document.getElementById('cs-full').addEventListener('click', toggleFullscreen);
+// On the document: a click on the picture leaves the focus on the page body, outside the dialog.
+document.addEventListener('keydown', (ev) => {
+  if (!cmpShow.open || !pres || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  const act = {
+    ArrowRight: () => goShow(pres.i + 1), PageDown: () => goShow(pres.i + 1),
+    ArrowLeft: () => goShow(pres.i - 1), PageUp: () => goShow(pres.i - 1),
+    Home: () => goShow(-1), End: () => goShow(pres.findings.length - 1),
+    ' ': () => document.getElementById('cs-replay').click(),
+    e: () => !document.getElementById('cs-marks').disabled && setShowMarks(!pres.marks),
+    f: toggleFullscreen,
+  }[ev.key.length === 1 ? ev.key.toLowerCase() : ev.key];
+  if (!act) return;
+  ev.preventDefault();
+  act();
+});
+cmpShow.addEventListener('close', () => {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  document.getElementById('cs-stage').replaceChildren();
+  pres = null;
+});
 
 async function loadCompare() {
   const box = document.getElementById('d-compare');
@@ -351,21 +769,25 @@ async function loadCompare() {
   try { d = await api(`/api/cards/${id}/compare`); }
   catch (e) { delete box.dataset.shown; toast(e.message); return paintCompareButton({ compare: true }); }
   if (id !== openId) return;
-  const again = el('button', { type: 'button', textContent: 'Päivitä', style: 'margin-bottom:6px' });
+  const again = el('button', { type: 'button', textContent: 'Päivitä' });
   again.addEventListener('click', () => loadCompare());
-  const parts = [el('h3', { textContent: 'Erolista' }), again];
+  const present = el('button', { type: 'button', className: 'primary', textContent: '▶ Esitys', title: 'Erot yksi kerrallaan koko näytöllä' });
+  present.addEventListener('click', () => openCompareShow(id, d));
+  const parts = [el('h3', { textContent: 'Erolista' }), el('div', { className: 'row', style: 'margin-bottom:6px' }, again, d.findings.length ? present : '')];
   const pairs = new Map(d.pairs.map((p) => [p.id, p]));
+  const missing = new Map(d.missing.map((m) => [m.id, m]));
   if (!d.findings.length && !d.pairs.length) parts.push(el('div', { className: 'muted', textContent: 'Ei vielä tuloksia. Agentti kirjoittaa kuvat ja erolistan vertailun edetessä.' }));
   const counts = Object.keys(FINDING_CATEGORY).map((k) => [k, d.findings.filter((f) => f.category === k).length]).filter(([, n]) => n);
   if (counts.length) parts.push(el('div', { className: 'muted', textContent: counts.map(([k, n]) => `${FINDING_CATEGORY[k]}: ${n}`).join(' · ') }));
-  for (const f of [...d.findings].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])) {
+  for (const [i, f] of [...d.findings].sort(byFindingRank).entries()) {
     const head = el('div', { className: 'cmp-head' },
       el('span', { className: `cmp-cat c-${f.category}`, textContent: FINDING_CATEGORY[f.category] }),
       el('span', { className: `cmp-sev s-${f.severity}`, textContent: FINDING_SEVERITY[f.severity] }),
       el('strong', { textContent: `${f.id} ${f.title}` }),
       el('span', { className: 'muted', textContent: [f.platform, f.screen].filter(Boolean).join(' · ') }));
     const item = el('div', { className: 'cmp-finding' }, head, el('div', { className: 'pre', textContent: `${f.description}${f.cause ? `\nSyy: ${f.cause}` : ''}` }));
-    if (f.pair && pairs.has(f.pair)) item.append(comparePairView(id, pairs.get(f.pair)));
+    if (f.pair && pairs.has(f.pair)) item.append(comparePairView(id, pairs.get(f.pair), () => openCompareShow(id, d, i)));
+    else if (f.pair && missing.has(f.pair)) item.append(compareSingleView(id, missing.get(f.pair), () => openCompareShow(id, d, i)));
     parts.push(item);
   }
   const changed = d.pairs.filter((p) => p.diffPixels > 0).sort((a, b) => b.diffRatio - a.diffRatio);
@@ -431,8 +853,78 @@ let openId = null, refineJson = '', es = null, pollTimer = null;
 
 function setDetailMeta(c) {
   paintDeps(c);
-  document.getElementById('d-meta').textContent = `${kindLabel(c) ? `${kindLabel(c)} · ` : ''}${LABELS[c.status]}${phaseInfo.cards[c.id] ? ` (${phaseInfo.cards[c.id].label})` : ''} · ${PRIO[c.priority]}${c.repos.length ? ' · ' + c.repos.join(', ') : ''}${c.baseBranch ? ` → ${c.baseBranch}` : ''}${cardTokens(c.id)}`;
+  const meta = document.getElementById('d-meta');
+  meta.textContent = `${kindLabel(c) ? `${kindLabel(c)} · ` : ''}${LABELS[c.status]}${phaseInfo.cards[c.id] ? ` (${phaseInfo.cards[c.id].label})` : ''} · ${PRIO[c.priority]}${c.repos.length ? ' · ' + c.repos.join(', ') : ''}${c.baseBranch ? ` → ${c.baseBranch}` : ''}${cardTokens(c.id)}`;
+  if (/^https:\/\//.test(c.workItem?.url ?? '')) { // taken from Azure Boards: the ticket the team sees
+    meta.append(' · ', el('a', { href: c.workItem.url, target: '_blank', rel: 'noopener', textContent: `Boards: ${c.workItem.type || 'tiketti'} #${c.workItem.id}` }));
+  }
+  paintWorkItem(c);
   paintBase(c);
+  paintIntegration(c);
+}
+
+// ---- the card's Azure Boards work item: its state there, and giving it back or marking it done ----
+
+/** Read from Boards once per card and column, so the page's polling does not ask Azure DevOps every few seconds. */
+async function paintWorkItem(c, { force = false } = {}) {
+  const box = document.getElementById('d-workitem');
+  if (!c.workItem) { box.dataset.key = ''; return box.replaceChildren(); }
+  const key = `${c.id}|${c.status}`;
+  if (box.dataset.key === key && !force) return;
+  box.dataset.key = key;
+  box.replaceChildren(el('div', { className: 'muted', textContent: 'Boards: haetaan tilaa…' }));
+  let w;
+  try { w = await api(`/api/cards/${c.id}/workitem`); } catch (e) {
+    if (box.dataset.key === key) box.replaceChildren(el('div', { className: 'muted', textContent: `Boards: tilaa ei saatu (${e.message})` }));
+    return;
+  }
+  if (box.dataset.key !== key) return; // another card or column by now
+  const parts = [el('div', { className: 'muted', textContent: `Boards: ${w.state}${w.assignedTo ? ` · ${w.mine ? 'sinulla' : w.assignedTo}` : ' · ei kenelläkään'}` })];
+  const row = el('div', { className: 'row', style: 'margin-top:4px' });
+  if (w.complete) {
+    const b = el('button', { type: 'button', className: 'primary', textContent: `Merkitse Boardsissa: ${w.state} → ${w.complete}` });
+    b.addEventListener('click', async () => {
+      if (!(await confirmBox({ title: 'Merkitse tiketti valmiiksi', text: `${w.type} #${w.id} "${w.title}" siirretään Boardsissa tilaan ${w.complete}. Tiimi näkee muutoksen.`, ok: `Siirrä tilaan ${w.complete}` }))) return;
+      b.disabled = true;
+      try { await api(`/api/cards/${c.id}/workitem/complete`, { method: 'POST', body: {} }); toast(`#${w.id} on nyt ${w.complete}`); } catch (e) { toast(e.message); }
+      paintWorkItem(c, { force: true });
+    });
+    row.append(b);
+  }
+  if (w.release) {
+    const b = el('button', { type: 'button', className: c.status === 'archive' ? 'primary' : '', textContent: 'Vapauta tiketti Boardsissa' });
+    b.addEventListener('click', async () => {
+      if (!(await releaseWorkItem(c, w))) return;
+      paintWorkItem(c, { force: true });
+    });
+    row.append(b);
+  }
+  if (row.children.length) parts.push(row);
+  box.replaceChildren(...parts);
+}
+
+/** What releasing does, in words: who loses it and which state it goes back to. */
+const releaseText = (w) => [w.release.unassign ? 'poistetaan sinulta' : '', w.release.state ? `siirretään takaisin tilaan ${w.release.state}` : ''].filter(Boolean).join(' ja ');
+
+/** Gives a card's work item back to the team in Boards, once the person agrees. true when it was released. */
+async function releaseWorkItem(c, w) {
+  if (!(await confirmBox({
+    title: 'Vapauta tiketti',
+    text: `${w.type} #${w.id} "${w.title}" ${releaseText(w)} Boardsissa, jotta tiimi näkee sen olevan vapaa. Kortti itse ei muutu.`,
+    ok: 'Vapauta',
+  }))) return false;
+  try {
+    await api(`/api/cards/${c.id}/workitem/release`, { method: 'POST', body: {} });
+    toast(`#${w.id} vapautettu Boardsissa`);
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
+
+/** After a card taken from Boards is archived undone: offers to give its work item back, when there is anything to undo. */
+async function offerRelease(c) {
+  if (!c.workItem || c.status === 'done') return;
+  const w = await api(`/api/cards/${c.id}/workitem`).catch(() => null);
+  if (w?.release) await releaseWorkItem(c, w);
 }
 
 // Where a card's base branch can still change: the work forks from it when it starts (the server says the same).
@@ -476,7 +968,8 @@ function paintBase(c) {
   const key = `${c.id}|${c.status}|${c.baseBranch ?? ''}`;
   if (box.dataset.key === key) return;
   box.dataset.key = key;
-  if (!c.repos.length || !BASE_EDITABLE.includes(c.status)) return box.replaceChildren(); // then the run shows where the work goes
+  // Started: the run shows where the work goes. An integration forks from the base its merged cards forked from.
+  if (!c.repos.length || !BASE_EDITABLE.includes(c.status) || c.integration) return box.replaceChildren();
   const input = el('input', { value: c.baseBranch ?? '', placeholder: 'projektin kohdehaara tai repon oletushaara', autocomplete: 'off', style: 'max-width:320px' });
   const save = el('button', { type: 'button', textContent: 'Tallenna', disabled: true });
   input.addEventListener('input', () => { save.disabled = input.value.trim() === (c.baseBranch ?? ''); });
@@ -507,6 +1000,7 @@ function openDetail(id) {
   document.getElementById('d-run').replaceChildren();
   delete document.getElementById('d-base').dataset.key; // drawn again for this card by setDetailMeta
   delete document.getElementById('d-deps').dataset.key;
+  delete document.getElementById('d-integration').dataset.key;
   const diffBox = document.getElementById('d-diff');
   diffBox.replaceChildren();
   delete diffBox.dataset.shown;
@@ -650,8 +1144,20 @@ function renderRefine(r, c) {
     // A research card changes nothing, so it needs no plan: its agent starts from the brief.
     const b = el('button', { className: 'primary', textContent: 'Aloita selvitys' });
     b.addEventListener('click', () => act('research/start'));
-    parts.push(el('section', {}, el('h3', { textContent: 'Selvitys' }),
-      el('div', { className: 'muted', textContent: 'Agentti tutkii kuvauksen kysymyksen (koodi, historia, dokumentit, verkko) ja kirjoittaa raportin. Se ei muuta koodia, joten tarkennusta ja suunnitelmaa ei tarvita. Kirjoita kuvaukseen, mitä haluat tietää.' }), b));
+    // Runtime testing: the agent also gets the project's development environment and may build, run and call the apps.
+    const runtime = el('input', { type: 'checkbox', checked: Boolean(c.runtime) });
+    runtime.addEventListener('change', async () => {
+      runtime.disabled = true;
+      try {
+        await api(`/api/cards/${c.id}`, { method: 'PATCH', body: { runtime: runtime.checked } });
+        toast(runtime.checked ? 'Ajonaikainen testaus päällä' : 'Ajonaikainen testaus pois');
+        await refresh(true);
+      } catch (e) { runtime.checked = !runtime.checked; toast(e.message); } finally { runtime.disabled = false; }
+    });
+    parts.push(el('section', {}, el('h3', { textContent: kindLabel(c) }),
+      el('div', { className: 'muted', textContent: 'Agentti tutkii kuvauksen kysymyksen (koodi, historia, dokumentit, verkko) ja kirjoittaa raportin. Se ei muuta koodia, joten tarkennusta ja suunnitelmaa ei tarvita. Kirjoita kuvaukseen, mitä haluat tietää.' }),
+      el('label', { style: 'display:block;margin:8px 0' }, runtime, ' Ajonaikainen testaus: kehitysympäristö (omat kannat ja portit), sovellusten build, ajo ja kutsut localhostissa'),
+      b));
   } else if (r.turn === 0 && canRefine) {
     const b = el('button', { className: 'primary', textContent: 'Aloita tarkennus' });
     b.addEventListener('click', () => act('refine/start'));

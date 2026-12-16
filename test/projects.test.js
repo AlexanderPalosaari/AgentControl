@@ -375,9 +375,26 @@ describe('model and effort', () => {
     assert.deepEqual((await call('GET', '/api/projects/knobs')).body.model, null, 'saved on disk');
   });
 
+  test('the branch prefix of the cards is a setting of its own; empty goes back to ac/', async () => {
+    assert.equal((await call('POST', '/api/projects', { name: 'prefixed', model: 'sonnet' })).status, 201);
+    assert.equal((await call('GET', '/api/projects/prefixed')).body.branchPrefix, null, 'none chosen: the default');
+    let res = await call('POST', '/api/projects/prefixed/settings', { branchPrefix: ' feature/ ' });
+    assert.equal(res.status, 200);
+    assert.deepEqual([res.body.branchPrefix, res.body.model], ['feature/', 'sonnet'], 'trimmed, and the model was left alone');
+    assert.deepEqual(await server.projects.settingsFor('prefixed'), { model: 'sonnet', effort: null, branchPrefix: 'feature/' });
+    res = await call('POST', '/api/projects/prefixed/settings', { branchPrefix: 'team.x-' });
+    assert.equal(res.body.branchPrefix, 'team.x-', 'a prefix need not end in a slash');
+    res = await call('POST', '/api/projects/prefixed/settings', { model: 'opus' });
+    assert.equal(res.body.branchPrefix, 'team.x-', 'left alone when not given');
+    res = await call('POST', '/api/projects/prefixed/settings', { branchPrefix: '' });
+    assert.equal(res.body.branchPrefix, null);
+    assert.equal((await call('GET', '/api/projects/prefixed')).body.branchPrefix, null, 'saved on disk');
+  });
+
   test('bad values and unknown projects are refused', async () => {
     await call('POST', '/api/projects', { name: 'strict', model: 'sonnet' });
-    for (const body of [{ model: '--help' }, { model: 'a b' }, { model: 'x'.repeat(200) }, { model: 5 }, { effort: 'extreme' }, { effort: 3 }, {}]) {
+    for (const body of [{ model: '--help' }, { model: 'a b' }, { model: 'x'.repeat(200) }, { model: 5 }, { effort: 'extreme' }, { effort: 3 }, {},
+      { branchPrefix: 'origin/' }, { branchPrefix: 'refs/heads/' }, { branchPrefix: 'a..b/' }, { branchPrefix: 'bad prefix/' }, { branchPrefix: '-x/' }, { branchPrefix: 'x//' }, { branchPrefix: 'x'.repeat(51) }, { branchPrefix: 5 }]) {
       assert.equal((await call('POST', '/api/projects/strict/settings', body)).status, 400, JSON.stringify(body));
     }
     assert.equal((await call('POST', '/api/projects', { name: 'strict2', effort: 'extreme' })).status, 400);
@@ -407,9 +424,9 @@ describe('model and effort', () => {
     writeFileSync(file, JSON.stringify(p));
     const got = (await call('GET', '/api/projects/old-timer')).body;
     assert.deepEqual([got.model, got.effort], [null, null]);
-    assert.deepEqual(await server.projects.settingsFor('old-timer'), { model: null, effort: null });
-    assert.deepEqual(await server.projects.settingsFor('not-a-project'), { model: null, effort: null });
-    assert.deepEqual(await server.projects.settingsFor(undefined), { model: null, effort: null });
+    assert.deepEqual(await server.projects.settingsFor('old-timer'), { model: null, effort: null, branchPrefix: null });
+    assert.deepEqual(await server.projects.settingsFor('not-a-project'), { model: null, effort: null, branchPrefix: null });
+    assert.deepEqual(await server.projects.settingsFor(undefined), { model: null, effort: null, branchPrefix: null });
   });
 
   test('the choices offered to the page are listed in /api/meta', async () => {
@@ -444,7 +461,87 @@ describe('adding an existing folder', () => {
     assert.ok((await call('GET', '/api/repos')).body.includes('legacy'));
     assert.equal((await call('POST', '/api/cards', { title: 'T', repos: ['legacy'] })).status, 201);
     assert.equal(server.repos.path('legacy'), path);
-    assert.equal((await call('POST', '/api/projects/legacy/plan', { description: 'x' })).status, 400, 'planning is for new projects');
+  });
+
+  test('an added repository can be planned again and again; its plan stays with the project and its code is read, not written', async () => {
+    const path = makeRepo('planned-legacy');
+    assert.equal((await call('POST', '/api/projects/existing', { path, name: 'plegacy' })).status, 201);
+    assert.equal((await call('POST', '/api/projects/plegacy/plan', { feedback: 'x' })).status, 400, 'no plan to give feedback on');
+    assert.equal((await call('POST', '/api/projects/plegacy/plan', { description: 'Add exports' })).status, 202);
+    await server.projects.settled();
+    const run = (await invocations()).at(-1);
+    assert.match(run.prompt, /Repositories \(read[^\n]*\n- plegacy: /);
+    assert.match(run.args[run.args.indexOf('--append-system-prompt') + 1], /existing repositories/, 'the planner for code that exists');
+    assert.equal((await call('GET', '/api/projects/plegacy')).body.step, 'review');
+    const first = await call('POST', '/api/projects/plegacy/tasks', { tasks: [0] });
+    assert.equal(first.status, 201);
+    assert.equal(first.body.step, 'done');
+    assert.deepEqual((await call('GET', `/api/cards/${first.body.cards[0]}`)).body.repos, ['plegacy']);
+    assert.equal(sh(path, 'log', '--format=%s'), 'init', 'nothing committed to the repository');
+    assert.equal(sh(path, 'status', '--porcelain'), '');
+    assert.match(readFileSync(join(data, 'projects', 'plegacy', 'PLAN.md'), 'utf8'), /Suunnitelma/);
+
+    // The next change: the first round and its cards are kept.
+    assert.equal((await call('POST', '/api/projects/plegacy/plan', { feedback: 'more' })).status, 400, 'the last plan is done');
+    assert.equal((await call('POST', '/api/projects/plegacy/plan', { description: 'Add imports' })).status, 202);
+    await server.projects.settled();
+    let p = (await call('GET', '/api/projects/plegacy')).body;
+    assert.equal(p.step, 'review');
+    assert.equal(p.rounds.length, 1);
+    assert.deepEqual(p.rounds[0].cards, first.body.cards);
+    assert.equal(p.description, 'Add imports');
+    p = (await call('POST', '/api/projects/plegacy/tasks', { tasks: [0, 1] })).body;
+    assert.equal(p.cards.length, 2);
+    assert.ok(existsSync(join(data, 'projects', 'plegacy', 'PLAN-2.md')));
+    const removed = await call('POST', '/api/projects/plegacy/delete', {});
+    assert.equal(removed.body.archived, 5, 'both rounds\' cards and planning cards');
+  });
+
+  test("an Azure Boards epic is planned with its open work items, and a task that names a free one takes it", async () => {
+    const path = makeRepo('boards-repo', { remote: 'https://dev.azure.com/acme/Cloud/_git/boards-repo' });
+    const updates = [];
+    const AGILE = [{ name: 'New', category: 'Proposed' }, { name: 'Active', category: 'InProgress' }, { name: 'Resolved', category: 'Resolved' }];
+    const item = (id, extra = {}) => ({ id, rev: 1, title: `Story ${id}`, type: 'User Story', state: 'New', stateCategory: 'Proposed', project: 'Cloud', assignedTo: null, tags: [], priority: 2, parent: { id: 100, title: 'Cabinet', type: 'Epic' }, url: `https://dev.azure.com/acme/Cloud/_workitems/edit/${id}`, description: `Text ${id}`, acceptanceCriteria: '', reproSteps: '', states: AGILE, ...extra });
+    const azdo = { // only what planning from an epic needs
+      me: async () => ({ id: 'me', name: 'Me', email: 'me@acme.fi' }),
+      getWorkItem: async (org, id) => (id === 100 ? item(100, { title: 'Cabinet', type: 'Epic', parent: null, description: 'Move off SSH' }) : item(id)),
+      childWorkItems: async () => ({ items: [item(7), item(8, { assignedTo: { id: 'o', name: 'Other', uniqueName: 'o@acme.fi' } })], more: false }),
+      updateWorkItem: async (org, id, ops) => { updates.push({ id, ops }); },
+      openEpics: async () => ({ items: [item(100, { title: 'Cabinet', type: 'Epic' })], more: false }),
+      openWorkItems: async () => ({ items: [], more: false }),
+    };
+    const app = createApp({ dataDir: join(dir, 'data-boards'), token, reposRoot: join(dir, 'repos-boards'), claude: createClaude({ command: process.execPath, prefixArgs: [fake] }), azdo });
+    await new Promise((r) => app.listen(0, '127.0.0.1', r));
+    const at = `http://127.0.0.1:${app.address().port}`;
+    const req = async (method, p, body) => { const res = await fetch(`${at}${p}`, { method, headers, body: body ? JSON.stringify(body) : undefined }); return { status: res.status, body: await res.json() }; };
+    try {
+      assert.equal((await req('POST', '/api/projects/existing', { path, name: 'cloud' })).status, 201);
+      assert.deepEqual((await req('GET', '/api/projects/cloud/epics')).body.items.map((w) => w.id), [100]);
+      const started = await req('POST', '/api/projects/cloud/plan', { epic: { id: 100 }, description: 'Start with the API', boards: { workItems: [{ id: 99 }] } });
+      assert.equal(started.status, 202, JSON.stringify(started.body));
+      await app.projects.settled();
+      const run = (await invocations()).at(-1);
+      assert.match(run.prompt, /the Azure Boards Epic below\.\n\nThe person adds:\nStart with the API/);
+      assert.match(run.prompt, /## Azure Boards Epic #100: Cabinet\n[^\n]*\nMove off SSH/);
+      assert.match(run.prompt, /### #7 User Story: Story 7 \[New; free to plan\]\nText 7/);
+      assert.match(run.prompt, /### #8 [^\n]*Other has it; do not plan it/);
+      let p = (await req('GET', '/api/projects/cloud')).body;
+      assert.deepEqual(p.planning.boards.workItems.map((w) => w.id), [7], 'what the server read, not what the request said');
+      assert.equal(p.description, 'Epic #100: Cabinet\n\nStart with the API');
+      assert.deepEqual(p.planning.tasks.map((t) => t.workItem ?? null), [7, null, null], '8 was not offered: dropped from the plan');
+
+      p = (await req('POST', '/api/projects/cloud/tasks', { tasks: [0, 1] })).body;
+      assert.deepEqual(updates.map((u) => [u.id, u.ops.map((o) => o.value)]), [[7, [1, 'me@acme.fi', 'Active']]], 'only the work item the task names is taken');
+      const [linked, plain] = await Promise.all(p.cards.map(async (id) => (await req('GET', `/api/cards/${id}`)).body));
+      assert.equal(linked.title, '#7 Runko');
+      assert.deepEqual(linked.workItem, { org: 'https://dev.azure.com/acme', project: 'Cloud', id: 7, type: 'User Story', url: 'https://dev.azure.com/acme/Cloud/_workitems/edit/7' });
+      assert.match(linked.brief, /^Azure Boards User Story #7: https:\/\/dev\.azure\.com\/acme\/Cloud\/_workitems\/edit\/7\n\nBuild/);
+      assert.equal(plain.workItem, undefined);
+      assert.deepEqual(plain.deps, [{ id: linked.id, kind: 'done' }]);
+      assert.deepEqual(p.planning.claimed, [{ task: 0, id: 7 }]);
+    } finally {
+      await new Promise((r) => app.close(r));
+    }
   });
 
   test('the name defaults to the folder name, and a GitHub origin is recognised without credentials', async () => {
@@ -529,9 +626,9 @@ describe('adding an existing folder', () => {
     for (const path of inner) assert.equal(sh(path, 'log', '--format=%s'), 'init', 'the repositories are untouched');
     assert.match(readFileSync(join(data, 'projects', 'mono', 'PLAN.md'), 'utf8'), /Suunnitelma/);
 
-    assert.deepEqual(await server.projects.settingsFor('web'), { model: null, effort: null });
+    assert.deepEqual(await server.projects.settingsFor('web'), { model: null, effort: null, branchPrefix: null });
     assert.equal((await call('POST', '/api/projects/mono/settings', { model: 'opus', effort: 'high' })).status, 200);
-    assert.deepEqual(await server.projects.settingsFor('web'), { model: 'opus', effort: 'high' }, 'the project over several repositories sets its repositories\' agents');
+    assert.deepEqual(await server.projects.settingsFor('web'), { model: 'opus', effort: 'high', branchPrefix: null }, 'the project over several repositories sets its repositories\' agents');
     assert.equal((await call('POST', '/api/projects/mono/delete', {})).status, 200);
     assert.ok(existsSync(inner[0]), 'the folders stay');
     const again = await call('POST', '/api/projects/existing', { paths: [inner[0]] });

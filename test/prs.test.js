@@ -48,7 +48,7 @@ describe('az token', () => {
 });
 
 describe('publishing', () => {
-  let dir, data, reposRoot, azServer, azBase, prsOnServer, requests, server, base, publisher, nextId = 100, cardCount = 0;
+  let dir, data, reposRoot, azServer, azBase, prsOnServer, threadsOnServer, requests, server, base, publisher, nextId = 100, cardCount = 0;
 
   const call = async (method, path, body) => {
     const res = await fetch(`${base}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
@@ -57,8 +57,8 @@ describe('publishing', () => {
   const getCard = async (id) => (await call('GET', `/api/cards/${id}`)).body;
 
   /** A card in review with a real worktree that has one commit, as a finished run would leave it. */
-  async function reviewCard(target = null) {
-    const card = (await call('POST', '/api/cards', { title: `Add login ${++cardCount}`, repos: ['demo'], baseBranch: target })).body;
+  async function reviewCard(target = null, extra = {}) {
+    const card = (await call('POST', '/api/cards', { title: `Add login ${++cardCount}`, repos: ['demo'], baseBranch: target, ...extra })).body;
     const repoPath = join(reposRoot, 'demo');
     const wt = await createWorktree({ repoPath, path: join(data, 'worktrees', card.id, 'demo'), branch: `ac/${card.id}-add-login`, target });
     writeFileSync(join(wt.path, 'login.js'), 'export const login = () => true;\n');
@@ -89,6 +89,7 @@ describe('publishing', () => {
 
     // A tiny stand-in for the Azure DevOps pull request API.
     prsOnServer = new Map();
+    threadsOnServer = new Map();
     requests = [];
     azServer = createServer((req, res) => {
       let body = '';
@@ -98,6 +99,20 @@ describe('publishing', () => {
         requests.push({ method: req.method, path: url.pathname, auth: req.headers.authorization, apiVersion: url.searchParams.get('api-version'), body: body ? JSON.parse(body) : null });
         const send = (status, json) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(json)); };
         if (azServer.reject) return send(401, { message: 'TF400813: not authorized' });
+        const th = url.pathname.match(/^\/P\/_apis\/git\/repositories\/R\/pullrequests\/(\d+)\/threads(?:\/(\d+)(\/comments)?)?$/);
+        if (th) {
+          const list = threadsOnServer.get(+th[1]) ?? [];
+          if (!th[2]) return send(200, { value: list });
+          const t = list.find((x) => x.id === +th[2]);
+          if (!t) return send(404, { message: 'no such thread' });
+          if (th[3] && req.method === 'POST') {
+            const c = { id: t.comments.length + 1, ...JSON.parse(body), commentType: 'text', author: { displayName: 'Me' } };
+            t.comments.push(c);
+            return send(200, c);
+          }
+          if (!th[3] && req.method === 'PATCH') return send(200, Object.assign(t, JSON.parse(body)));
+          return send(405, { message: 'no route' });
+        }
         const m = url.pathname.match(/^\/P\/_apis\/git\/repositories\/R\/pullrequests(?:\/(\d+))?$/);
         if (!m) return send(404, { message: 'no route' });
         if (req.method === 'POST') {
@@ -149,9 +164,74 @@ describe('publishing', () => {
     assert.equal(post.body.targetRefName, 'refs/heads/main');
     assert.match(post.body.description, /Details here\./);
     assert.match(post.body.description, /## Agent report\n\n# Report\nAll good\./);
+    assert.equal(post.body.workItemRefs, undefined, 'a card of its own links no work item');
 
     const run = (await call('GET', `/api/cards/${card.id}/run`)).body;
     assert.equal(run.prs[0].id, pr.id);
+  });
+
+  test('a card taken from Azure Boards links its work item to the pull request', async () => {
+    const { card } = await reviewCard(null, { workItem: { org: azBase, project: 'P', id: 42, type: 'Task', url: `${azBase}/P/_workitems/edit/42` } });
+    assert.equal((await call('POST', `/api/cards/${card.id}/pr`)).status, 200);
+    const post = requests.find((r) => r.method === 'POST');
+    assert.deepEqual(post.body.workItemRefs, [{ id: '42' }]);
+    assert.match(post.body.description, /Work item: #42/);
+  });
+
+  test("a work item of another organization is not linked to the pull request", async () => {
+    const { card } = await reviewCard(null, { workItem: { org: 'https://dev.azure.com/other', project: 'P', id: 7, type: 'Task' } });
+    assert.equal((await call('POST', `/api/cards/${card.id}/pr`)).status, 200);
+    assert.equal(requests.find((r) => r.method === 'POST').body.workItemRefs, undefined);
+  });
+
+  test("reviewers' comments are followed, and the agent's answers are posted only once its fixes are pushed", async () => {
+    const { card, wt, cardDir } = await reviewCard();
+    const pr = (await call('POST', `/api/cards/${card.id}/pr`)).body[0];
+    const comment = (content, extra = {}) => ({ id: 1, author: { displayName: 'Reviewer' }, content, commentType: 'text', publishedDate: '2026-12-01T10:00:00Z', ...extra });
+    threadsOnServer.set(pr.id, [
+      { id: 5, status: 'active', threadContext: { filePath: '/login.js', rightFileStart: { line: 1, offset: 1 } }, comments: [comment('Rename login to signIn')] },
+      { id: 6, status: 'active', comments: [comment('Policy status has been updated', { commentType: 'system' })] },
+      { id: 7, status: 'fixed', comments: [comment('Typo')] },
+      { id: 8, status: 'active', comments: [comment('Why not a class?')] },
+    ]);
+    await publisher.poll({ force: true });
+    let [p] = (await call('GET', `/api/cards/${card.id}/run`)).body.prs;
+    assert.deepEqual(p.threads.map((t) => t.id), [5, 8], 'system threads and resolved ones are left out');
+    assert.equal(p.resolvedThreads, 1);
+    assert.deepEqual(p.threads[0], { id: 5, status: 'active', file: '/login.js', line: 1, comments: [{ id: 1, author: 'Reviewer', content: 'Rename login to signIn', at: '2026-12-01T10:00:00Z' }] });
+
+    // The agent fixed one in a new commit, explained the other, and answered a thread that is gone; nothing is pushed yet.
+    writeFileSync(join(cardDir, 'pr-replies.json'), JSON.stringify([
+      { repo: 'demo', pr: pr.id, thread: 5, reply: 'Renamed.', fixed: true },
+      { repo: 'demo', pr: pr.id, thread: 8, reply: 'A function is enough here.', fixed: false },
+      { repo: 'demo', pr: pr.id, thread: 99, reply: 'Gone thread' },
+    ]));
+    writeFileSync(join(wt.path, 'login.js'), 'export const signIn = () => true;\n');
+    sh(wt.path, 'commit', '-qam', 'Rename');
+    const refused = await call('POST', `/api/cards/${card.id}/pr/replies`);
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.error, /push the new commits first/);
+    assert.ok(!requests.some((r) => r.path.includes('/threads/')), 'nothing posted');
+
+    assert.equal((await call('POST', `/api/cards/${card.id}/pr/update`)).status, 200);
+    const res = await call('POST', `/api/cards/${card.id}/pr/replies`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body, { posted: [{ repo: 'demo', pr: pr.id, thread: 5, fixed: true }, { repo: 'demo', pr: pr.id, thread: 8, fixed: false }], failed: [] });
+    assert.deepEqual(requests.find((r) => r.method === 'POST' && r.path.endsWith('/threads/5/comments')).body, { content: 'Renamed.', parentCommentId: 1, commentType: 1 });
+    assert.deepEqual(requests.filter((r) => r.method === 'PATCH').map((r) => [r.path.split('/').at(-1), r.body]), [['5', { status: 'fixed' }]], 'only the fixed one is marked fixed');
+    assert.ok(!existsSync(join(cardDir, 'pr-replies.json')), 'kept as pr-replies.posted-*.json, so it is not posted twice');
+    [p] = (await call('GET', `/api/cards/${card.id}/run`)).body.prs;
+    assert.deepEqual(p.threads.map((t) => [t.id, t.comments.at(-1).content]), [[8, 'A function is enough here.']], 'up to date before the next poll');
+    assert.equal((await publisher.openThreads(card.id))[0].sent, true, 'our own answer is not news');
+
+    // The next poll sees the answers: our own reply is not news for the agent or the person.
+    await publisher.poll({ force: true });
+    [p] = (await call('GET', `/api/cards/${card.id}/run`)).body.prs;
+    assert.deepEqual(p.threads.map((t) => t.id), [8]);
+    assert.equal(p.resolvedThreads, 2);
+    const open = await publisher.openThreads(card.id);
+    assert.equal(open[0].sent, true);
+    assert.equal((await call('POST', `/api/cards/${card.id}/pr/replies`)).status, 400, 'nothing left to post');
   });
 
   test('publishing again does not create a second pull request', async () => {

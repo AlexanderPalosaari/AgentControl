@@ -83,6 +83,12 @@ function render() {
     const inCol = cards.filter((c) => c.status === status);
     const col = el('section', { className: 'col' },
       el('h2', { title: TIPS[status] ?? '', className: `s-${status}` }, el('span', { className: 'dot' }), el('span', { textContent: LABELS[status] }), el('span', { className: 'count', textContent: inCol.length })));
+    // Several finished tasks waiting: their work can be merged and tested together (see integration.js).
+    if (status === 'review' && inCol.filter((c) => c.kind !== 'research').length >= 2) {
+      const b = el('button', { type: 'button', className: 'col-act', textContent: 'Testaa yhdessä…', title: 'Yhdistä useamman kortin työ yhdeksi haaraksi ja testaa ne yhdessä' });
+      b.addEventListener('click', () => openIntegrationDialog());
+      col.append(b);
+    }
     for (const c of inCol) col.append(renderCard(c));
     return col;
   }));
