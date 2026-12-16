@@ -475,6 +475,9 @@ body[data-view="konsoli"] #next, body[data-view="konsoli"] #agents, body[data-vi
 
 /* research cards, and the dependency editor */
 .kind-research { color: var(--violet); font-weight: 600; }
+.col-act { width: 100%; margin: 0 0 10px; font-size: 13px; padding: 5px 8px; }
+#int-list label.task { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; color: var(--text); font-size: 14px; margin: 0 0 6px; }
+#int-list input[type=checkbox] { width: auto; flex: none; margin-top: 3px; }
 .kind-pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 4px; }
 .kind-pick label { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; color: var(--text); }
 .kind-pick label:has(input:checked) { border-color: var(--accent); background: rgba(108, 176, 255, .08); }
@@ -504,6 +507,101 @@ body[data-view="konsoli"] #next, body[data-view="konsoli"] #agents, body[data-vi
 .cmp-pair figcaption { font-size: 12px; color: var(--muted); margin-top: 2px; }
 #d-compare details { margin: 4px 0; }
 #d-compare summary { cursor: pointer; }
+
+/* a comparison pair as a slider: the old screenshot left of the divider, the new one right of it */
+@property --pos { syntax: '<percentage>'; inherits: true; initial-value: 50%; }
+.cmp-view { margin-top: 8px; }
+.cmp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.cmp-bar .chips { margin: 0; }
+.cmp-bar > button { padding: 2px 10px; font-size: 13px; }
+.cmp-bar > button.on, #cs-marks.on:not(:disabled) { background: var(--high); border-color: var(--high); color: #0B0D0E; }
+.cmp-bar > button:disabled, #cmpshow button:disabled { opacity: .4; cursor: default; }
+.cmp-slider { position: relative; flex: none; margin: 0 auto; overflow: hidden; isolation: isolate; border: 1px solid var(--border2); border-radius: 8px; background: repeating-conic-gradient(#14181E 0 25%, #0B0D0E 0 50%) 0 0 / 20px 20px; cursor: ew-resize; touch-action: pan-y; user-select: none; }
+.cmp-slider img { position: absolute; top: 0; left: 0; display: block; pointer-events: none; }
+.cmp-oldclip { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--pos)) 0 0); }
+.cmp-marks { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; filter: drop-shadow(0 0 2px rgba(255, 45, 85, .95)); }
+.cmp-slider.marks .cmp-marks { opacity: 1; animation: cmp-pulse 1.1s ease-in-out infinite alternate; }
+@keyframes cmp-pulse { from { opacity: .35; } to { opacity: 1; } }
+.cmp-handle { position: absolute; top: 0; bottom: 0; left: var(--pos); width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .35), 0 0 14px 2px rgba(108, 176, 255, .85); outline: none; }
+.cmp-handle::after { content: '‹ ›'; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 34px; height: 34px; border-radius: 50%; background: #fff; color: #07121F; display: grid; place-items: center; font: 700 15px/1 var(--sans); letter-spacing: -1px; box-shadow: 0 2px 12px rgba(0, 0, 0, .5); }
+.cmp-handle:focus-visible::after { outline: 3px solid var(--accent); outline-offset: 2px; }
+.cmp-tag { position: absolute; top: 8px; z-index: 1; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; color: #fff; background: rgba(11, 13, 14, .8); pointer-events: none; }
+.cmp-tag.old { left: 8px; }
+.cmp-tag.new { right: 8px; background: rgba(20, 60, 110, .88); }
+/* the demo effect: all old, wipe to all new, then settle in the middle */
+.cmp-slider.sweep { animation: cmp-sweep 2.4s cubic-bezier(.65, 0, .35, 1); }
+.cmp-slider.sweep .cmp-handle { box-shadow: 0 0 0 1px rgba(0, 0, 0, .35), 0 0 26px 6px rgba(108, 176, 255, .95); }
+@keyframes cmp-sweep { 0% { --pos: 100%; } 10% { --pos: 100%; } 48% { --pos: 0%; } 62% { --pos: 0%; } 100% { --pos: 50%; } }
+/* a view only one version has: its one screenshot, drawn in from the left */
+.cmp-single { --pos: 100%; position: relative; width: fit-content; max-width: 100%; margin: 0 auto; overflow: hidden; border: 1px solid var(--border2); border-radius: 8px; background: repeating-conic-gradient(#14181E 0 25%, #0B0D0E 0 50%) 0 0 / 20px 20px; }
+.cmp-single img { display: block; max-width: 100%; max-height: 560px; clip-path: inset(0 calc(100% - var(--pos)) 0 0); }
+.cmp-single.show img { max-height: calc(100vh - 190px); }
+#cs-stage .cmp-single { flex: none; border-radius: 10px; box-shadow: 0 10px 40px rgba(0, 0, 0, .55); }
+.cmp-single::after { content: ''; position: absolute; top: 0; bottom: 0; left: var(--pos); width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 26px 6px rgba(108, 176, 255, .95); opacity: 0; pointer-events: none; }
+.cmp-single.reveal { animation: cmp-reveal 1.4s cubic-bezier(.65, 0, .35, 1); }
+.cmp-single.reveal::after { opacity: 1; }
+@keyframes cmp-reveal { from { --pos: 0%; } to { --pos: 100%; } }
+.cmp-single .cmp-tag.new { background: rgba(98, 208, 143, .92); color: #07121F; }
+
+/* With less motion asked for, the marks stay still and a slider in the card does not sweep by itself (detail.js);
+   a sweep someone starts (the replay button, the presentation) still plays, since that is what they asked for. */
+@media (prefers-reduced-motion: reduce) {
+  .cmp-slider.marks .cmp-marks { animation: none; }
+}
+
+/* the presentation: one difference at a time on the full screen */
+#cmpshow { width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: #07090C; overflow: hidden; }
+#cmpshow[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+#cmpshow::backdrop { background: #07090C; }
+html:has(#cmpshow[open]) { overflow: hidden; }
+.cs-top { display: flex; align-items: center; gap: 10px 14px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--panel); flex-wrap: wrap; }
+.cs-top .cmp-head { margin: 0; flex-wrap: nowrap; }
+#cs-title { flex: 1; min-width: 240px; margin: 0; font-size: 19px; font-weight: 600; }
+#cs-count { font: 500 14px var(--mono); }
+.cs-nav { display: flex; gap: 6px; margin-left: auto; }
+#cs-prev, #cs-next { min-width: 44px; font-size: 18px; line-height: 1; }
+.cs-body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-height: 0; }
+#cmpshow.intro .cs-body { grid-template-columns: minmax(0, 1fr); }
+#cmpshow.intro #cs-text, #cmpshow.intro #cs-marks, #cmpshow.intro #cs-replay { display: none; }
+#cs-stage { overflow: auto; padding: 20px; display: flex; justify-content: center; align-items: flex-start; }
+#cs-stage .cmp-slider { border-radius: 10px; box-shadow: 0 10px 40px rgba(0, 0, 0, .55); }
+#cs-text { overflow: auto; padding: 20px 22px; border-left: 1px solid var(--border); background: var(--panel); }
+.cs-desc { white-space: pre-wrap; word-break: break-word; font-size: 16px; line-height: 1.55; color: var(--ink2); }
+.cs-noimage { margin: auto; font-size: 18px; }
+.cs-enter { animation: cs-enter .45s cubic-bezier(.2, .8, .2, 1); }
+#cs-text.cs-enter { animation-duration: .6s; }
+@keyframes cs-enter { from { opacity: 0; transform: translateX(var(--dir, 0)) scale(.985); } to { opacity: 1; transform: none; } }
+.cs-dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; padding: 10px 16px 14px; border-top: 1px solid var(--border); }
+.cs-dots button { width: 12px; height: 12px; padding: 0; border-radius: 50%; border: 2px solid var(--muted); background: transparent; transition: transform .15s; }
+.cs-dots button.c-regression { border-color: var(--high); }
+.cs-dots button.c-unintended { border-color: var(--amber); }
+.cs-dots button.c-intended { border-color: var(--green); }
+.cs-dots button.on { background: currentColor; transform: scale(1.35); }
+.cs-dots button.on.start { color: var(--accent); border-color: var(--accent); }
+.cs-dots button.on.c-regression { color: var(--high); }
+.cs-dots button.on.c-unintended { color: var(--amber); }
+.cs-dots button.on.c-intended { color: var(--green); }
+.cs-dots button.on.c-data { color: var(--muted); }
+.cs-intro { margin: auto; max-width: 980px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 4vh 0; }
+.cs-intro h1 { margin: 0; font-size: clamp(26px, 3.4vw, 44px); line-height: 1.15; }
+.cs-versions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; font: 500 14px var(--mono); }
+.cs-ver { padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border2); }
+.cs-ver.new { border-color: var(--accent); color: var(--accent); }
+.cs-arrow { color: var(--muted); font-size: 18px; }
+.cs-counts { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin: 10px 0; }
+.cs-count { min-width: 150px; padding: 18px 22px; border-radius: 14px; background: var(--card); border: 1px solid var(--border); border-top: 4px solid var(--muted); display: flex; flex-direction: column; gap: 4px; animation: cs-pop .55s cubic-bezier(.2, .9, .3, 1.3) both; animation-delay: calc(var(--i) * 110ms + 120ms); }
+.cs-count b { font: 600 46px/1 var(--mono); }
+.cs-count span { color: var(--muted); }
+.cs-count.total { border-top-color: var(--accent); }
+.cs-count.c-regression { border-top-color: var(--high); } .cs-count.c-regression b { color: var(--high); }
+.cs-count.c-unintended { border-top-color: var(--amber); } .cs-count.c-unintended b { color: var(--amber); }
+.cs-count.c-intended { border-top-color: var(--green); } .cs-count.c-intended b { color: var(--green); }
+@keyframes cs-pop { from { opacity: 0; transform: translateY(14px) scale(.92); } to { opacity: 1; transform: none; } }
+.cs-hint { color: var(--accent); font-weight: 500; }
+@media (max-width: 900px) {
+  .cs-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  #cs-text { border-left: 0; border-top: 1px solid var(--border); max-height: 38vh; }
+}
 
 /* the day summary (Komentokeskus) */
 #day-summary { display: none; }

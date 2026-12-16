@@ -110,8 +110,9 @@ function renderGraph() {
 
 /** What kind of card it is in words, or '' for an ordinary task. A UI comparison is a research card with old versions. */
 function kindLabel(c) {
+  if (c.integration) return 'Integraatio';
   if (c.kind !== 'research') return '';
-  if (!(c.compareWith && Object.keys(c.compareWith).length)) return 'Selvitys';
+  if (!(c.compareWith && Object.keys(c.compareWith).length)) return c.runtime ? 'Selvitys + ajo' : 'Selvitys';
   const only = c.comparePlatforms?.length === 1 ? c.comparePlatforms[0] : null;
   return only ? `UI-vertailu (${only === 'web' ? 'web' : 'Android'})` : 'UI-vertailu';
 }
@@ -122,16 +123,20 @@ function renderCard(c) {
   for (const s of [c.status, ...(meta.moves[c.status] ?? [])]) sel.append(el('option', { value: s, textContent: s === c.status ? LABELS[s] : `→ ${LABELS[s]}`, selected: s === c.status }));
   sel.disabled = sel.options.length < 2; // e.g. a running card: use Stop
   sel.addEventListener('change', async () => {
-    try { await api(`/api/cards/${c.id}`, { method: 'PATCH', body: { status: sel.value } }); await refresh(true); }
-    catch (e) { toast(e.message); await refresh(true); }
+    try {
+      await api(`/api/cards/${c.id}`, { method: 'PATCH', body: { status: sel.value } });
+      await refresh(true);
+      if (sel.value === 'archive') await offerRelease(c); // taken from Boards and left undone: the team should see it is free again
+    } catch (e) { toast(e.message); await refresh(true); }
   });
   const meta_ = el('div', { className: 'meta' },
     el('span', { className: `p-${c.priority}`, textContent: PRIO[c.priority] }));
   if (c.repos.length) meta_.append(el('span', { textContent: c.repos.join(', ') }));
   if (c.kind === 'research') {
     const compare = isCompareCard(c);
-    meta_.prepend(el('span', { className: 'kind-research', textContent: kindLabel(c), title: compare ? 'UI-vertailu: agentti ajaa vanhan ja uuden version rinnakkain ja listaa erot, ei muuta koodia' : 'Selvityskortti: agentti tutkii ja raportoi, ei muuta koodia' }));
+    meta_.prepend(el('span', { className: 'kind-research', textContent: kindLabel(c), title: compare ? 'UI-vertailu: agentti ajaa vanhan ja uuden version rinnakkain ja listaa erot, ei muuta koodia' : c.runtime ? 'Selvityskortti ajonaikaisella testauksella: agentti tutkii, ajaa sovelluksia omassa ympäristössään ja raportoi, ei muuta koodia' : 'Selvityskortti: agentti tutkii ja raportoi, ei muuta koodia' }));
   }
+  if (c.integration) meta_.prepend(el('span', { className: 'kind-research', textContent: 'Integraatio', title: `Yhdistää ja testaa yhdessä: ${c.integration.cards.map((k) => k.title).join(', ')}` }));
   for (const d of cardDeps(c)) meta_.append(el('span', { textContent: dependencyText(d) }));
   const title = el('div', { className: 'title', textContent: c.title });
   title.addEventListener('click', () => openDetail(c.id));

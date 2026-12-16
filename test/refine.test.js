@@ -250,4 +250,20 @@ describe('claude runner', () => {
     const claude = createClaude({ command: process.execPath, prefixArgs: ['-e', 'process.stdin.resume();process.stdin.on("end",()=>process.exit(0))'] });
     await assert.rejects(claude.run({ args: [], cwd: dir, prompt: 'x' }), /without a result/);
   });
+
+  test('passes a system prompt too long for a Windows command line through a temp file, then removes it', async () => {
+    // Echoes how the system prompt arrived: inline, or as a file (with its length and path).
+    const echo = `const a = process.argv.slice(1); const f = a.indexOf('--append-system-prompt-file');
+      const fs = require('node:fs');
+      const out = f >= 0 ? { file: a[f + 1], length: fs.readFileSync(a[f + 1], 'utf8').length } : { inline: a[a.indexOf('--append-system-prompt') + 1] };
+      process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify({ type: 'result', ...out })));`;
+    const claude = createClaude({ command: process.execPath, prefixArgs: ['-e', echo, '--'] });
+
+    const long = await claude.run({ args: ['-p', '--append-system-prompt', 'x'.repeat(40_000)], cwd: dir, prompt: 'hi' });
+    assert.equal(long.length, 40_000);
+    assert.equal(existsSync(long.file), false, 'the temp file is removed once claude has exited');
+
+    const short = await claude.run({ args: ['-p', '--append-system-prompt', 'short'], cwd: dir, prompt: 'hi' });
+    assert.equal(short.inline, 'short');
+  });
 });

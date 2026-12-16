@@ -5,15 +5,17 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AFTER_KINDS, CARD_KINDS, ConfirmationError, MANUAL_MOVES, MergeConflictError, NotFoundError, STATUSES, PRIORITIES, ValidationError, canMove, createCardStore } from './lib/cards.js';
-import { resolveBase } from './lib/git.js';
+import { resolveBase, setNetworkAuth } from './lib/git.js';
 import { createClaude } from './lib/claude.js';
 import { createRefiner } from './lib/refine.js';
 import { createAgents } from './lib/agents.js';
-import { createRunner } from './lib/runs.js';
+import { createRunner, isolationKey } from './lib/runs.js';
+import { createEnvironments } from './lib/env.js';
 import { createAgentConsole } from './lib/console.js';
 import { createDaySummary } from './lib/summary.js';
-import { createAzCliToken, createAzdo } from './lib/azdo.js';
-import { createPublisher } from './lib/prs.js';
+import { createAzCliToken, createAzdo, createAzdoGitAuth } from './lib/azdo.js';
+import { createPublisher, prCommentsRequest } from './lib/prs.js';
+import { createWorkItems } from './lib/workitems.js';
 import { createGithub, createGithubToken } from './lib/github.js';
 import { createProjects } from './lib/projects.js';
 import { createExplorer } from './lib/explore.js';
@@ -30,6 +32,8 @@ import { createTrust } from './lib/trust.js';
 import { createTranscriptReader, createUsageLedger } from './lib/usage.js';
 import { createJournal } from './lib/events.js';
 import { createReviewer } from './lib/review.js';
+import { createIntegrations } from './lib/integration.js';
+import { createLessons } from './lib/lessons.js';
 import { createVoiceInterpreter } from './lib/voice.js';
 import { createStt, decodeSamples } from './lib/stt.js';
 import { EXIT_LOCKED, LockedError, acquireLock } from './lib/lock.js';
@@ -44,12 +48,18 @@ const LOGIN_CODE_MS = 10 * 60_000;
 const MAX_AUDIO = 16_000 * 30 * 4; // 30 s of 16 kHz float32
 const MAX_SHARE = Math.ceil(MAX_IMAGE * 1.4) + 10_000; // a sandbox drawing: a PNG as base64 in JSON
 
-export function createApp({ dataDir, token, archiveDays = 30, claude = createClaude(), reposRoot = dirname(root), model = null, effort = null, runner: runnerOptions = {}, reviewer = null, azdo = createAzdo({ getToken: createAzCliToken() }), github = createGithub({ getToken: createGithubToken() }), publisher: publisherOptions = {}, voice: voiceOptions = {}, orchestrator: orchestratorOptions = {}, sandbox: sandboxOptions = {}, stt = createStt({ cacheDir: join(dataDir, 'models') }), transcripts = null, console: consoleOptions = {} }) {
+export function createApp({ dataDir, token, archiveDays = 30, claude = createClaude(), reposRoot = dirname(root), model = null, effort = null, runner: runnerOptions = {}, reviewer = null, azdo = createAzdo({ getToken: createAzCliToken() }), github = createGithub({ getToken: createGithubToken() }), publisher: publisherOptions = {}, voice: voiceOptions = {}, orchestrator: orchestratorOptions = {}, sandbox: sandboxOptions = {}, stt = createStt({ cacheDir: join(dataDir, 'models') }), transcripts = null, console: consoleOptions = {}, lessons: lessonsOptions = {} }) {
   // On disk, so the log and the conversation survive restarts.
   // A command that fails every few seconds (e.g. `claude agents` broken by an update) is logged once, then counted.
   const journal = createJournal(join(dataDir, 'events.jsonl'), { collapseMs: 10 * 60_000 });
   const chatLog = createJournal(join(dataDir, 'chat.jsonl'));
   const log = (kind, text, extra = {}) => journal.add({ kind, text, ...extra });
+  // A claude executable that does not start (Claude Code updating itself) is logged once when it goes and once when it
+  // comes back, not by every caller every few seconds; meanwhile no card is started (see createCliHealth).
+  const cliHealth = claude.health ?? null;
+  cliHealth?.subscribe((h) => (h.ok
+    ? log('app', `Claude CLI toimii taas (katko ${Math.max(1, Math.round(h.downMs / 60_000))} min, ${h.failures} epäonnistunutta käynnistystä). Agentit käynnistyvät taas.`)
+    : log('app', `Claude CLI ei käynnisty: ${h.error}. Yleensä Claude Code päivittää itseään. Agentteja ei käynnistetä ennen kuin se toimii taas; kortit odottavat Readyssä.`, { level: 'warn' })));
   const ledger = createUsageLedger(dataDir); // every token spent, by what and for which card or project
   // A card's base branch must be in each of its repositories (an unknown repository is refused later, when it is used).
   const checkBase = async (card) => {
@@ -58,24 +68,44 @@ export function createApp({ dataDir, token, archiveDays = 30, claude = createCla
   const store = createCardStore(dataDir, { log, checkBase });
   const repos = createRepos({ reposRoot, dataDir }); // where each repository name lives: under reposRoot, or in a folder added as a project
   const explorer = createExplorer({ dataDir, claude, model, effort, ledger, log }); // the code map of each existing project, which its agents get
-  const projects = createProjects({ dataDir, reposRoot, repos, store, claude, github, model, effort, ledger, log, mapOf: explorer.mapOf });
+  // A planned task that names an Azure Boards work item takes it (workItems is made below, once projects exists).
+  const projects = createProjects({ dataDir, reposRoot, repos, store, claude, github, azdo, model, effort, ledger, log, mapOf: explorer.mapOf, claimWorkItem: (w) => workItems.claim(w) });
   const auditor = createAuditor({ dataDir, claude, projects, store, model, effort, ledger, log }); // the vulnerability audit of the projects that turned it on
   const voice = createVoiceInterpreter({ claude, logFile: join(dataDir, 'voice-fallbacks.jsonl'), ledger, ...voiceOptions });
   const attachments = createAttachments({ store });
   // A card works in its first repository, and that repository's project (if it is one) chooses the model and effort.
   const projectSettings = (card) => projects.settingsFor(card.repos[0]);
-  const projectContext = (card) => explorer.contextFor(card.repos[0]);
+  // What every agent of the project reads first: the owner's notes from its environment recipe, the lessons the owner
+  // accepted from earlier cards (see lessons.js), then the code map.
+  const projectContext = async (card) => {
+    const [map, env, learned] = await Promise.all([
+      explorer.contextFor(card.repos[0]).catch(() => null),
+      projects.envFor(card.repos[0]).catch(() => null),
+      lessons.contextFor(card.repos[0]).catch(() => null),
+    ]);
+    const parts = [];
+    if (env?.notes) parts.push(`## Notes for agents from the project's owner\n\nFollow these over the code map where they differ.\n\n${env.notes}`);
+    if (learned) parts.push(learned);
+    if (!parts.length) return map;
+    return { section: [...parts, ...(map ? [map.section] : [])].join('\n\n'), dirs: map?.dirs ?? [] };
+  };
   const projectBase = (repo) => projects.baseFor(repo); // the branch a repository's cards fork from, unless the card chose one
+  // Each card's own databases, ports and files, made from its project's recipe before its agent starts.
+  const environments = createEnvironments({ store, recipeFor: (card) => projects.envFor(card.repos[0]), isolationKey, log });
   const refiner = createRefiner({ store, claude, reposRoot, repos, model, effort, projectSettings, projectContext, projectBase, checkoutsDir: join(dataDir, 'refine-checkouts'), attachments, ledger, log });
-  const runner = createRunner({ store, agents: createAgents({ claude }), dataDir, reposRoot, repos, refiner, reviewer, attachments, projectSettings, projectContext, projectBase, ledger, transcripts, log, ...runnerOptions });
+  const runner = createRunner({ store, agents: createAgents({ claude }), dataDir, reposRoot, repos, refiner, reviewer, attachments, projectSettings, projectContext, projectBase, ledger, transcripts, environments, cliHealth, log, ...runnerOptions });
   const agentConsole = createAgentConsole({ store, runner, refiner, ...consoleOptions }); // what every working agent says, live
   const daySummary = createDaySummary({ journal, store, ledger }); // what got done on a day, from the journal and the cards
   // Limits saved from the Settings page win over the startup values (environment variables).
   const settingsFile = join(dataDir, 'settings.json');
   try { runner.setLimits(JSON.parse(readFileSync(settingsFile, 'utf8')).runner ?? {}); } catch { /* nothing saved, or unreadable: keep the startup values */ }
   const publisher = createPublisher({ store, azdo, reposRoot, repos, log, ...publisherOptions });
+  const workItems = createWorkItems({ store, projects, azdo, log }); // Azure Boards: the team's shared tickets, taken into this board one by one
   const retention = createRetention({ store, days: archiveDays, log });
-  const nextSteps = createNextSteps({ store, refiner, runner, projects, publisher });
+  const integrations = createIntegrations({ store, runner, repos, log }); // several cards' finished work merged and tested together
+  // Each project's learning loop: what recurs in its cards' reviews and corrections, proposed as lessons for its agents.
+  const lessons = createLessons({ dataDir, store, projects, runner, refiner, claude, ledger, log, model: 'sonnet', ...lessonsOptions });
+  const nextSteps = createNextSteps({ store, refiner, runner, projects, publisher, cliHealth, lessons });
   const phases = createPhases({ store, refiner, runner, projects });
   // The orchestrator's board tools call this server back, so they need the address it ends up listening on.
   const orchestrator = createOrchestrator({ claude, dataDir, token, ledger, log, getBaseUrl: () => `http://127.0.0.1:${server.address().port}`, ...orchestratorOptions });
@@ -216,15 +246,23 @@ export function createApp({ dataDir, token, archiveDays = 30, claude = createCla
       }
 
       if (url.pathname === '/api/projects/existing' && req.method === 'POST') return send(res, 201, await projects.addExisting(await readJson(req)));
+      if (url.pathname === '/api/projects/azdo' && req.method === 'POST') return send(res, 201, await projects.addFromAzdo(await readJson(req)));
+      if (url.pathname === '/api/azdo/repos' && req.method === 'GET') return send(res, 200, await projects.azdoRepos({ org: url.searchParams.get('org') }));
 
-      const pj = url.pathname.match(/^\/api\/projects\/([^/]+)(?:\/(source-control|settings|plan|tasks|delete|map|explore|audit|audit\/run|audit\/ticket|commits|branches|base|git|hidden))?$/);
+      const pj = url.pathname.match(/^\/api\/projects\/([^/]+)(?:\/(source-control|settings|env|plan|tasks|delete|map|explore|audit|audit\/run|audit\/ticket|commits|branches|base|git|hidden|workitems|workitems\/take|epics|lessons|lessons\/run|lessons\/decide))?$/);
       if (pj) {
         let name = '';
         try { name = decodeURIComponent(pj[1]); } catch { /* malformed: not found below */ }
         if (!pj[2] && req.method === 'GET') return send(res, 200, await projects.get(name));
+        if (pj[2] === 'env' && req.method === 'POST') return send(res, 200, await projects.setEnv(name, await readJson(req)));
         if (pj[2] === 'source-control' && req.method === 'POST') return send(res, 200, await projects.setSourceControl(name, await readJson(req)));
         if (pj[2] === 'settings' && req.method === 'POST') return send(res, 200, await projects.setSettings(name, await readJson(req)));
-        if (pj[2] === 'plan' && req.method === 'POST') return send(res, 202, await projects.plan(name, await readJson(req)));
+        if (pj[2] === 'plan' && req.method === 'POST') {
+          const body = await readJson(req);
+          // An Azure Boards epic or feature: read it and its open work items for the planner first.
+          const boards = body.epic ? await workItems.epicPlan(name, body.epic) : null;
+          return send(res, 202, await projects.plan(name, { ...body, boards }));
+        }
         if (pj[2] === 'tasks' && req.method === 'POST') return send(res, 201, await projects.createTasks(name, await readJson(req)));
         if (pj[2] === 'map' && req.method === 'GET') return send(res, 200, await explorer.get(name));
         if (pj[2] === 'explore' && req.method === 'POST') return send(res, 202, await explorer.start(name, { full: (await readJson(req)).full === true }));
@@ -238,6 +276,12 @@ export function createApp({ dataDir, token, archiveDays = 30, claude = createCla
         if (pj[2] === 'audit' && req.method === 'POST') { await projects.setAudit(name, await readJson(req)); return send(res, 200, await auditor.get(name)); }
         if (pj[2] === 'audit/run' && req.method === 'POST') return send(res, 202, await auditor.start(name));
         if (pj[2] === 'audit/ticket' && req.method === 'POST') return send(res, 201, await auditor.ticket(name, String((await readJson(req)).finding ?? '')));
+        if (pj[2] === 'workitems' && req.method === 'GET') return send(res, 200, await workItems.list(name));
+        if (pj[2] === 'workitems/take' && req.method === 'POST') return send(res, 200, await workItems.take(name, await readJson(req)));
+        if (pj[2] === 'epics' && req.method === 'GET') return send(res, 200, await workItems.epics(name));
+        if (pj[2] === 'lessons' && req.method === 'GET') return send(res, 200, await lessons.get(name));
+        if (pj[2] === 'lessons/run' && req.method === 'POST') return send(res, 202, await lessons.start(name));
+        if (pj[2] === 'lessons/decide' && req.method === 'POST') return send(res, 200, await lessons.decide(name, await readJson(req)));
         if (pj[2] === 'delete' && req.method === 'POST') return send(res, 200, await projects.remove(name, { deleteFolder: (await readJson(req)).deleteFolder === true }));
       }
 
@@ -247,6 +291,14 @@ export function createApp({ dataDir, token, archiveDays = 30, claude = createCla
           return send(res, 200, cards.map((c) => (hidden(c) ? { ...c, hidden: true } : c)));
         }
         if (req.method === 'POST') return send(res, 201, await store.create(await readJson(req)));
+      }
+
+      // Integration cards: which cards in review can be combined, what combining them would do, and making the card.
+      if (url.pathname === '/api/integrations/candidates' && req.method === 'GET') return send(res, 200, await integrations.candidates());
+      if (url.pathname === '/api/integrations/preview' && req.method === 'POST') return send(res, 200, await integrations.preview((await readJson(req)).cards));
+      if (url.pathname === '/api/integrations' && req.method === 'POST') {
+        const body = await readJson(req);
+        return send(res, 201, await integrations.create({ cards: body.cards, title: body.title, note: body.note, start: body.start === true }));
       }
 
       const m = url.pathname.match(/^\/api\/cards\/([^/]+)$/);
@@ -308,10 +360,28 @@ export function createApp({ dataDir, token, archiveDays = 30, claude = createCla
       const dm = url.pathname.match(/^\/api\/cards\/([^/]+)\/diff$/);
       if (dm && req.method === 'GET') return send(res, 200, await runner.diff(dm[1]));
 
-      const pr = url.pathname.match(/^\/api\/cards\/([^/]+)\/pr(\/update)?$/);
+      // The Azure Boards work item a card was taken from: its state now, giving it back (a card left undone), marking it done.
+      const wi = url.pathname.match(/^\/api\/cards\/([^/]+)\/workitem(?:\/(release|complete))?$/);
+      if (wi && !wi[2] && req.method === 'GET') return send(res, 200, await workItems.status(wi[1]));
+      if (wi && wi[2] && req.method === 'POST') return send(res, 200, wi[2] === 'release' ? await workItems.release(wi[1]) : await workItems.complete(wi[1]));
+
+      const pr = url.pathname.match(/^\/api\/cards\/([^/]+)\/pr(?:\/(update|comments|replies))?$/);
       if (pr && req.method === 'POST') {
-        const { confirmed } = await readJson(req);
-        return send(res, 200, pr[2] ? await publisher.update(pr[1], { confirmed: confirmed === true }) : await publisher.publish(pr[1], { confirmed: confirmed === true }));
+        const [, id, action] = pr;
+        const body = await readJson(req);
+        if (action === 'comments') {
+          // Hand the reviewers' open threads to the card's own agent. By default only the
+          // threads it has not seen yet; "all" sends every open one again.
+          const open = await publisher.openThreads(id);
+          const unsent = open.filter((t) => !t.sent);
+          const chosen = body.all === true || !unsent.length ? open : unsent;
+          if (!chosen.length) throw new ValidationError('The pull requests have no open comment threads');
+          const out = await runner.addressPrComments(id, prCommentsRequest(chosen));
+          await publisher.markSent(id, chosen);
+          return send(res, 202, { ...out, threads: chosen.length });
+        }
+        if (action === 'replies') return send(res, 200, await publisher.postReplies(id));
+        return send(res, 200, action === 'update' ? await publisher.update(id, { confirmed: body.confirmed === true }) : await publisher.publish(id, { confirmed: body.confirmed === true }));
       }
 
       const mg = url.pathname.match(/^\/api\/cards\/([^/]+)\/merge$/);
@@ -323,7 +393,7 @@ export function createApp({ dataDir, token, archiveDays = 30, claude = createCla
       const run = url.pathname.match(/^\/api\/cards\/([^/]+)\/run(?:\/(answer|stop|retry|attach))?$/);
       if (run) {
         const [, id, action] = run;
-        if (!action && req.method === 'GET') return send(res, 200, { ...await runner.details(id), prs: await publisher.get(id), localMerge: await publisher.canMergeLocal(id), publish: await publisher.preview(id) });
+        if (!action && req.method === 'GET') return send(res, 200, { ...await runner.details(id), prs: await publisher.get(id), localMerge: await publisher.canMergeLocal(id), publish: await publisher.preview(id), env: await environments.get(id), prReplies: await publisher.pendingReplies(id).catch(() => []) });
         if (action === 'attach' && req.method === 'POST') return send(res, 200, await runner.attach(id));
         if (action && req.method === 'POST') {
           const out = action === 'answer' ? await runner.answer(id, await readJson(req)) : action === 'stop' ? await runner.stop(id) : await runner.retry(id);
@@ -421,6 +491,7 @@ export function createApp({ dataDir, token, archiveDays = 30, claude = createCla
   server.runner = runner;
   server.stt = stt;
   server.publisher = publisher;
+  server.environments = environments;
   server.projects = projects;
   server.explorer = explorer;
   server.auditor = auditor;
@@ -433,6 +504,8 @@ export function createApp({ dataDir, token, archiveDays = 30, claude = createCla
   server.journal = journal;
   server.retention = retention;
   server.agentConsole = agentConsole;
+  server.lessons = lessons;
+  server.integrations = integrations;
   server.on('close', () => { runner.shutdown(); publisher.shutdown(); agentConsole.shutdown(); stt.close?.(); });
   return server;
 }
@@ -513,11 +586,11 @@ function runnerEnv(env) {
 }
 
 /** AGENTCONTROL_REVIEW = off | low | medium | high (default medium); AGENTCONTROL_SECURITY_REVIEW=1 adds /security-review; _REVIEW_MODEL, _REVIEW_EFFORT. */
-function reviewerEnv(env) {
+function reviewerEnv(env, claude) {
   const level = env.AGENTCONTROL_REVIEW ?? 'medium';
   if (level === 'off') return null;
   return createReviewer({
-    claude: createClaude(), level, security: env.AGENTCONTROL_SECURITY_REVIEW === '1',
+    claude, level, security: env.AGENTCONTROL_SECURITY_REVIEW === '1',
     model: env.AGENTCONTROL_REVIEW_MODEL ?? null, effort: env.AGENTCONTROL_REVIEW_EFFORT ?? null,
   });
 }
@@ -536,9 +609,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(EXIT_LOCKED);
   }
   const token = await loadToken(dataDir);
+  // One az session for Azure DevOps, REST and git alike, each organization in the tenant that owns it.
+  const azToken = createAzCliToken();
+  setNetworkAuth(createAzdoGitAuth(azToken));
+  const claude = createClaude(); // one for the whole app, so one state says whether the executable starts
   const app = createApp({
     dataDir,
     token,
+    claude,
+    azdo: createAzdo({ getToken: azToken }),
     archiveDays: process.env.AGENTCONTROL_ARCHIVE_DAYS === undefined ? 30 : Number(process.env.AGENTCONTROL_ARCHIVE_DAYS),
     reposRoot: process.env.AGENTCONTROL_REPOS_ROOT ?? dirname(root),
     model: process.env.AGENTCONTROL_REFINE_MODEL ?? null,
@@ -546,10 +625,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // Agent worktrees are marked trusted in Claude Code's config, or `claude --bg` refuses to start in them.
     transcripts: createTranscriptReader(), // background agents report their token use only in their transcripts
     runner: { ...runnerEnv(process.env), trust: createTrust({ root: join(dataDir, 'worktrees') }) },
-    reviewer: reviewerEnv(process.env),
+    reviewer: reviewerEnv(process.env, claude),
     voice: { model: process.env.AGENTCONTROL_VOICE_MODEL ?? 'haiku', effort: process.env.AGENTCONTROL_VOICE_EFFORT ?? null },
     orchestrator: { model: process.env.AGENTCONTROL_ORCHESTRATOR_MODEL ?? 'sonnet', effort: process.env.AGENTCONTROL_ORCHESTRATOR_EFFORT ?? null },
     sandbox: { model: process.env.AGENTCONTROL_SANDBOX_MODEL ?? 'sonnet', effort: process.env.AGENTCONTROL_SANDBOX_EFFORT ?? null },
+    // AGENTCONTROL_LESSONS=off: only when the person asks; _EVERY: after how many new cards with evidence a pass starts.
+    lessons: {
+      auto: process.env.AGENTCONTROL_LESSONS !== 'off',
+      threshold: Number(process.env.AGENTCONTROL_LESSONS_EVERY) > 0 ? Number(process.env.AGENTCONTROL_LESSONS_EVERY) : 5,
+      model: process.env.AGENTCONTROL_LESSONS_MODEL ?? 'sonnet', effort: process.env.AGENTCONTROL_LESSONS_EFFORT ?? null,
+    },
   });
   // Errors printed anywhere in the app also go to the event log, where the person can see them.
   const printError = console.error.bind(console);
@@ -571,6 +656,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const audits = () => app.auditor.tick().catch((e) => console.error('audit:', e.message));
     audits();
     setInterval(audits, 60_000).unref(); // intervals are in minutes, so once a minute is exact enough
+    const learn = () => app.lessons.tick().catch((e) => console.error('lessons:', e.message));
+    setInterval(learn, 5 * 60_000).unref(); // a pass starts by itself only after several new cards: no hurry
   });
   // A port taken by something else would otherwise leave the process running with nothing to serve.
   app.on('error', (e) => { console.error(`listen ${HOST}:${port}: ${e.message}`); process.exit(1); });

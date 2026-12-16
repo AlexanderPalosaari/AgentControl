@@ -43,7 +43,7 @@
     </div>
     <div class="top-actions">
       <button id="day-summary" type="button" title="Mitä tänään valmistui, mikä odottaa katselmointia ja mikä on kesken">Päivän yhteenveto</button>
-      <button id="add-project" type="button" title="Lisää projektiksi kansio, jossa on jo olemassa oleva git-repo">Lisää olemassa oleva</button>
+      <button id="add-project" type="button" title="Lisää projektiksi kansio, jossa on jo olemassa oleva git-repo, tai kloonaa repot Azure DevOpsista">Lisää olemassa oleva</button>
       <button id="new-project" type="button" title="Uusi git-repo (paikallinen tai GitHub), suunnitelma ja tehtäväkortit kuvauksesta">Uusi projekti</button>
       <button class="primary" id="new" type="button">+ Uusi kortti</button>
     </div>
@@ -141,6 +141,10 @@
       <label><input type="radio" name="f-kind" value="research"> <b>Selvitys</b><span class="muted">Agentti vain tutkii (koodi, dokumentit, verkko) ja kirjoittaa raportin. Ei koodimuutoksia, repo on valinnainen.</span></label>
       <label><input type="radio" name="f-kind" value="compare"> <b>UI-vertailu</b><span class="muted">Agentti ajaa vanhan ja uuden version rinnakkain (selain ja Android-emulaattori), vertaa ulkoasun ja toiminnan ja kirjoittaa erolistan. Ei koodimuutoksia.</span></label>
     </div>
+    <div id="f-runtime-box" hidden>
+      <label style="margin:0"><input type="checkbox" id="f-runtime"> <b>Ajonaikainen testaus</b></label>
+      <div class="muted">Agentti saa projektin kehitysympäristön (omat kannat ja portit) ja saa buildata, ajaa ja testata sovelluksia sekä kutsua niitä localhostissa, esim. tietoturvalöydösten todentamiseen. Koodia se ei muuta.</div>
+    </div>
     <div id="f-compare-box" hidden>
       <label for="f-compare">Vanhat versiot (repo=commit, haara tai tagi; pilkulla erotettuna)</label>
       <input id="f-compare" placeholder="esim. Peltec=67814f6, Peltec.WebClient=e07537b" autocomplete="off">
@@ -187,15 +191,37 @@
     <button id="d-close" type="button">Sulje</button>
   </div>
   <div class="muted" id="d-meta"></div>
+  <section id="d-workitem"></section>
   <section id="d-brief-sec"><h3>Kuvaus</h3><div class="pre" id="d-brief"></div></section>
   <section id="d-base"></section>
   <section id="d-deps"></section>
+  <section id="d-integration"></section>
   <section><h3>Kuvat</h3><div id="d-images" class="thumbs"></div><div class="paste-hint">Liitä kuva tähän korttiin Ctrl+V:llä. Kortin agentit näkevät kuvat.</div></section>
   <section id="d-run"></section>
   <section id="d-diff"></section>
   <section id="d-compare"></section>
   <section id="d-refine"></section>
   <section><h3>Live</h3><div class="pre" id="live"></div></section>
+</dialog>
+<dialog id="cmpshow" aria-labelledby="cs-title">
+  <div class="cs-top">
+    <span id="cs-count" class="muted"></span>
+    <span id="cs-tags" class="cmp-head"></span>
+    <h2 id="cs-title"></h2>
+    <div class="cs-nav">
+      <button type="button" id="cs-marks" aria-pressed="false" title="Muuttuneet pikselit punaisella (E)">Korosta erot</button>
+      <button type="button" id="cs-replay" title="Pyyhkäise vanhasta uuteen (välilyönti)">↻ Toista</button>
+      <button type="button" id="cs-full" title="Koko näyttö (F)">⛶</button>
+      <button type="button" id="cs-prev" title="Edellinen (←)" aria-label="Edellinen">‹</button>
+      <button type="button" id="cs-next" class="primary" title="Seuraava (→)" aria-label="Seuraava">›</button>
+      <button type="button" id="cs-close" title="Sulje (Esc)">Sulje</button>
+    </div>
+  </div>
+  <div class="cs-body">
+    <div id="cs-stage"></div>
+    <aside id="cs-text"></aside>
+  </div>
+  <div id="cs-dots" class="cs-dots"></div>
 </dialog>
 <dialog id="sumdlg" aria-labelledby="sum-title">
   <div class="row" style="justify-content:space-between;gap:8px">
@@ -255,6 +281,26 @@
     </div>
   </form>
 </dialog>
+<dialog id="intdlg" aria-labelledby="int-title" style="width:min(720px,94vw)">
+  <form id="int-form" method="dialog">
+  <div class="row" style="justify-content:space-between">
+    <h2 id="int-title" style="margin:0">Testaa kortit yhdessä</h2>
+    <button type="button" id="int-close">Sulje</button>
+  </div>
+  <div class="hint">Valitse Review-sarakkeen kortit, joiden työt haluat yhdistää. Integraatiokortti saa oman haaran kuhunkin repoon: AgentControl yhdistää korttien haarat siihen, agentti ratkaisee konfliktit ja testaa kokonaisuuden. Korttien omiin haaroihin ei kosketa.</div>
+  <div id="int-list" style="margin-top:10px"></div>
+  <div id="int-preview" style="margin-top:10px"></div>
+  <label for="int-name">Otsikko (valinnainen)</label>
+  <input id="int-name" maxlength="200" placeholder="oletus: Integraatio: kortti + kortti">
+  <label for="int-note">Lisäohjeet agentille (valinnainen)</label>
+  <textarea id="int-note" placeholder="esim. testaa kirjautuminen ja laskun luonti päästä päähän"></textarea>
+  <div id="int-error" class="err" style="white-space:pre-wrap"></div>
+  <div class="actions">
+    <button type="button" id="int-create" title="Kortti menee Inboxiin, josta sen voi tarkentaa kuten muutkin">Luo kortti Inboxiin</button>
+    <button type="button" class="primary" id="int-start" title="Yhdistämisjärjestys on suunnitelma: kortti menee suoraan Readyyn, ja agentti aloittaa, kun paikka vapautuu">Luo ja aloita</button>
+  </div>
+  </form>
+</dialog>
 <aside id="logpane" aria-label="Tapahtumaloki" hidden>
   <div class="log-head">
     <strong>Tapahtumaloki</strong>
@@ -265,6 +311,7 @@
       <option value="project">Projektit</option>
       <option value="ohjaaja">Ohjaaja</option>
       <option value="pr">Pull requestit</option>
+      <option value="boards">Azure Boards</option>
       <option value="!problems">Virheet ja odottavat</option>
     </select>
     <button type="button" id="log-close">Sulje</button>
@@ -284,6 +331,7 @@
 <script defer src="/js/newcard.js"></script>
 <script defer src="/js/projects.js"></script>
 <script defer src="/js/detail.js"></script>
+<script defer src="/js/integration.js"></script>
 <script defer src="/js/voice-ui.js"></script>
 <script defer src="/js/command.js"></script>
 <script defer src="/js/voice-control.js"></script>

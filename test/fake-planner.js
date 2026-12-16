@@ -21,8 +21,8 @@ process.stdin.on('end', () => {
     summary: 'Tilausportaali',
     plan: updated ? '# Suunnitelma v2\nPostgreSQL.' : '# Suunnitelma\nSQLite.',
     tasks: [
-      { title: 'Runko', brief: 'Build, testit ja README', priority: 'high', ...(prompt.includes('Repositories (read') ? { repos: ['web', 'nonexistent'] } : {}) },
-      { title: 'Tilaukset', brief: 'Tilaus-API', priority: 'normal', after: 0 },
+      { title: 'Runko', brief: 'Build, testit ja README', priority: 'high', ...(prompt.includes('Repositories (read') ? { repos: ['web', 'nonexistent'] } : {}), ...(prompt.includes('free to plan') ? { workItem: 7 } : {}) },
+      { title: 'Tilaukset', brief: 'Tilaus-API', priority: 'normal', after: 0, ...(prompt.includes('free to plan') ? { workItem: 8 } : {}) }, // 8 was not offered
       ...(updated ? [] : [{ title: '', brief: 'dropped: no title', priority: 'low' }]),
       { title: 'Raportit', brief: 'Raporttisivu', priority: 'low', after: 1 },
     ],

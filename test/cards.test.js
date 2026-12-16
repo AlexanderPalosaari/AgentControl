@@ -101,6 +101,26 @@ describe('card store', () => {
     await assert.rejects(store.update(r.id, { kind: 'task' }), /cannot change/);
   });
 
+  test('runtime testing is for plain research cards, and fixed once the research starts', async () => {
+    const store = createCardStore(join(dir, 'runtime'));
+    const r = await store.create({ title: 'Tietoturva', kind: 'research', repos: ['api'], runtime: true });
+    assert.equal(r.runtime, true);
+    assert.equal('runtime' in await store.create({ title: 'Selvitä', kind: 'research' }), false, 'off by default: no field');
+    assert.equal('runtime' in await store.create({ title: 'S', kind: 'research', runtime: false }), false);
+    await assert.rejects(store.create({ title: 'x', runtime: true }), /research cards only/, 'an implementation agent runs the apps anyway');
+    await assert.rejects(store.create({ title: 'x', kind: 'research', repos: ['web'], compareWith: { web: 'v1' }, runtime: true }), /UI comparison runs the apps already/);
+    await assert.rejects(store.create({ title: 'x', kind: 'research', runtime: 'yes' }), /true or false/);
+
+    assert.equal('runtime' in await store.update(r.id, { runtime: false }), false, 'can be switched off before the start');
+    assert.equal((await store.update(r.id, { runtime: true })).runtime, true);
+    await assert.rejects(store.update(r.id, { compareWith: { api: 'v1' } }), /UI comparison runs the apps already/);
+    assert.equal('runtime' in await store.update(r.id, { kind: 'task' }), false, 'it goes with the research kind');
+    await store.update(r.id, { kind: 'research', runtime: true });
+    await store.update(r.id, { status: 'running' });
+    await assert.rejects(store.update(r.id, { runtime: false }), /already started/);
+    assert.equal((await store.update(r.id, { runtime: true })).runtime, true, 'the same value is no change');
+  });
+
   test('a UI comparison is a research card with old versions of its repositories', async () => {
     const store = createCardStore(join(dir, 'compare'));
     const c = await store.create({ title: 'Vertaa', kind: 'research', repos: ['web', 'app'], compareWith: 'web=e07537b, app = features/old-ui' });

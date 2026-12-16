@@ -476,6 +476,26 @@ describe('base branch', () => {
     assert.equal(cleared.body[0].target, null);
   });
 
+  test('the branch is named with the project\'s prefix, and a retry keeps the branch it had', async () => {
+    assert.equal((await call('POST', '/api/projects', { name: 'pref' })).status, 201);
+    assert.equal((await call('POST', '/api/projects/pref/settings', { branchPrefix: 'feature/' })).status, 200);
+    const card = await ready({ title: 'Add login', repos: ['pref'] });
+    await runner.tick();
+    const wt = getRun(card.id).worktrees[0];
+    assert.match(wt.branch, /^feature\/c-[a-z0-9]+-add-login$/);
+    assert.equal(sh(wt.path, 'rev-parse', '--abbrev-ref', 'HEAD'), wt.branch);
+
+    await call('POST', `/api/cards/${card.id}/run/stop`);
+    writeFileSync(cardFile(card.id, 'run.json'), JSON.stringify({ ...getRun(card.id), state: 'failed', agentId: null })); // as after a failed start
+    await call('POST', '/api/projects/pref/settings', { branchPrefix: 'other/' });
+    await server.store.update(card.id, { title: 'Add login page' });
+    assert.equal((await call('POST', `/api/cards/${card.id}/run/retry`)).status, 202);
+    await runner.tick();
+    const again = getRun(card.id);
+    assert.equal(again.state, 'running', again.error ?? '');
+    assert.equal(again.worktrees[0].branch, wt.branch, 'the worktree is reused on its own branch');
+  });
+
   test('a retry refuses a worktree that was started from another base', async () => {
     const card = await ready({ title: 'Moves base' });
     await runner.tick();
@@ -517,6 +537,51 @@ describe('base branch', () => {
     sh(wt.path, 'merge', '--abort');
     sh(demo(), 'branch', '-q', '-D', 'features/dev');
     await call('GET', '/api/events'); // reading waits for the journal's queued writes, which would outlive the test
+  });
+
+  test("reviewers' open comment threads go to the card's agent once each, and its answers wait for the person", async () => {
+    const card = await ready({ title: 'Commented' });
+    await runner.tick();
+    const { worktrees: [wt], agentId } = getRun(card.id);
+    writeFileSync(cardFile(card.id, 'report.md'), 'done');
+    setJob(agentId, { status: 'idle', state: 'done' });
+    await runner.tick();
+    assert.equal((await getCard(card.id)).status, 'review');
+    assert.equal((await call('POST', `/api/cards/${card.id}/pr/comments`, {})).status, 400, 'no pull request, no threads');
+
+    // As the publisher's poll leaves it: one open thread on the pull request.
+    const thread = { id: 5, status: 'active', file: '/login.js', line: 3, comments: [{ id: 1, author: 'Reviewer', content: 'Rename login to signIn', at: '2026-12-01T10:00:00Z' }] };
+    writeFileSync(cardFile(card.id, 'prs.json'), JSON.stringify([{ repo: 'demo', branch: wt.branch, target: 'main', id: 9, url: 'https://x/pr/9', state: 'active', mergeStatus: 'succeeded', threads: [thread], resolvedThreads: 0 }]));
+    const item = (await call('GET', '/api/next')).body.yourTurn.find((x) => x.card === card.id);
+    assert.equal(item.what, 'PR:ssä uusia kommentteja (1)');
+    assert.match(item.detail, /Reviewer: Rename login to signIn/);
+
+    const res = await call('POST', `/api/cards/${card.id}/pr/comments`, {});
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    assert.equal(res.body.threads, 1);
+    assert.equal((await getCard(card.id)).status, 'running');
+    const sent = readFileSync(cardFile(card.id, 'replies/1.md'), 'utf8');
+    assert.match(sent, /### demo pull request #9, thread 5 — \/login\.js:3/);
+    assert.match(sent, /\*\*Reviewer\*\* \(2026-12-01 10:00\):\nRename login to signIn/);
+    assert.match(sent, /pr-replies\.json/);
+    assert.match(sent, /Never push/);
+    const woke = calls().findLast((c) => c.args.includes('--resume'));
+    assert.match(woke.args[3], /Reviewers commented on your pull request\. Read .*1\.md/);
+    const prs = JSON.parse(readFileSync(cardFile(card.id, 'prs.json'), 'utf8'));
+    assert.deepEqual(prs[0].sentThreads, { 5: 1 }, 'the agent got the thread up to its comment 1');
+
+    // The agent answers and finishes: the answers wait for the person, and the same thread is not news any more.
+    const run = getRun(card.id);
+    writeFileSync(cardFile(card.id, 'pr-replies.json'), JSON.stringify([{ repo: 'demo', pr: 9, thread: 5, reply: 'Renamed to signIn.', fixed: true }]));
+    writeFileSync(cardFile(card.id, 'report.md'), 'renamed');
+    setJob(run.agentId, { status: 'idle', state: 'done' });
+    await runner.tick();
+    assert.equal((await getCard(card.id)).status, 'review');
+    const details = (await call('GET', `/api/cards/${card.id}/run`)).body;
+    assert.deepEqual(details.prReplies, [{ repo: 'demo', pr: 9, thread: 5, reply: 'Renamed to signIn.', fixed: true, open: true }]);
+    const after = (await call('GET', '/api/next')).body.yourTurn.find((x) => x.card === card.id);
+    assert.equal(after.what, 'Agentin vastaukset PR-kommentteihin (1)');
+    await call('GET', '/api/events');
   });
 });
 

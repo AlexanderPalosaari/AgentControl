@@ -31,7 +31,10 @@ let newDeps = null; // the dependency editor of the open new-card form
 
 // A UI comparison is a research card with old versions: their field shows only for that choice.
 const chosenKind = () => document.querySelector('input[name="f-kind"]:checked')?.value ?? 'task';
-const paintKind = () => { document.getElementById('f-compare-box').hidden = chosenKind() !== 'compare'; };
+const paintKind = () => {
+  document.getElementById('f-compare-box').hidden = chosenKind() !== 'compare';
+  document.getElementById('f-runtime-box').hidden = chosenKind() !== 'research'; // a plain research card may also run the apps
+};
 for (const r of document.querySelectorAll('input[name="f-kind"]')) r.addEventListener('change', paintKind);
 
 document.getElementById('new').addEventListener('click', () => {
@@ -93,6 +96,7 @@ document.getElementById('form').addEventListener('submit', async (ev) => {
       priority: document.getElementById('f-priority').value,
       kind: kind === 'compare' ? 'research' : kind,
       ...(compareWith ? { compareWith, comparePlatforms: platforms } : {}),
+      ...(kind === 'research' && document.getElementById('f-runtime').checked ? { runtime: true } : {}),
       deps: newDeps?.get() ?? [],
     } });
     const images = draftImages;
